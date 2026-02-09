@@ -1,0 +1,14 @@
+anthropic
+python-docx
+trafilatura
+newspaper4k
+youtube-transcript-api
+yt-dlp
+openai-whisper
+python-dotenv
+numpy
+openai
+fastapi
+uvicorn[standard]
+httpx
+mcp[cli]

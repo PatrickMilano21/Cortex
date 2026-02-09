@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "importantdigest": {
+      "command": "python",
+      "args": ["mcp_server.py"],
+      "cwd": "C:\\Users\\Patrick Milano\\Desktop\\ImportantDigest",
+      "env": {
+        "PYTHONPATH": "C:\\Users\\Patrick Milano\\Desktop\\ImportantDigest"
+      }
+    }
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "name": "Patrick Milano",
+  "summary": "PM & Systems Leader transitioning from 8+ years in options trading to AI engineering. Combines deep quantitative finance experience with hands-on AI project building. Targeting FDE/AI engineer roles while actively trading a personal account.",
+
+  "domains": {
+    "engineering": {
+      "description": "Building AI-powered tools and learning modern engineering patterns",
+      "active_projects": [
+        {
+          "name": "ImportantDigest",
+          "status": "active",
+          "description": "Personal intelligence briefing system - ingests content from multiple sources, classifies, extracts, summarizes via Claude, and scores relevance against user profile",
+          "tech_stack": ["Python", "Anthropic Claude API", "trafilatura", "newspaper4k", "youtube-transcript-api", "yt-dlp", "python-docx"],
+          "current_phase": "Adding profile system and relevance scoring engine"
+        },
+        {
+          "name": "Morning Report",
+          "status": "active",
+          "description": "Automated pre-market briefing system that scrapes financial news, earnings, and market data to generate a daily trading report",
+          "tech_stack": ["Python"],
+          "current_phase": "On GitHub, iterating"
+        },
+        {
+          "name": "NEWS Digest Engine",
+          "status": "active",
+          "description": "News aggregation and summarization pipeline - predecessor/sibling to ImportantDigest",
+          "tech_stack": ["Python"],
+          "current_phase": "On GitHub"
+        },
+        {
+          "name": "TradingStrategy",
+          "status": "active",
+          "description": "Algorithmic trading strategy implementation",
+          "tech_stack": ["Python"],
+          "current_phase": "Not yet pushed to GitHub"
+        },
+        {
+          "name": "Wealth-Planning Agent",
+          "status": "concept",
+          "description": "AI agent for personal wealth management and financial planning",
+          "tech_stack": ["Python"],
+          "current_phase": "Design phase"
+        },
+        {
+          "name": "Personal Assistant",
+          "status": "concept",
+          "description": "Personal AI assistant with backbone architecture",
+          "tech_stack": ["Python"],
+          "current_phase": "Design phase"
+        }
+      ],
+      "skills": ["Python", "Claude API", "web scraping", "API integration", "data pipelines", "structured output parsing"],
+      "learning": ["AI agent architecture", "vector databases", "RAG patterns", "LangChain-style structures", "canonical code structure", "vibe coding workflows"]
+    },
+
+    "trading": {
+      "description": "Active personal account trading focused on AI infrastructure capex theme and options strategies",
+      "strategies": ["AI infrastructure capex thesis", "options vol-arb", "thematic equity investing"],
+      "key_themes": [
+        {
+          "name": "AI Capex Cycle",
+          "description": "Hyperscaler capital expenditure on AI infrastructure - tracking AMZN ($200B), GOOGL ($175-185B), META ($115-135B), MSFT, TSLA, AAPL spend and downstream beneficiaries",
+          "tickers": ["AMZN", "GOOGL", "META", "MSFT", "TSLA", "AAPL"],
+          "order_analysis": "1st order (hyperscalers), 2nd order (chip/infra suppliers), 3rd order (power/cooling/datacenter)"
+        }
+      ],
+      "watchlist_size": 188,
+      "experience": "8+ years equity options trading at HAP Capital, Gelber Group, PEAK6",
+      "systems_built": ["fair vol framework", "multivariate regression models", "PCA for risk decomposition", "surface tools GUI", "risk management GUI", "earnings analysis tools", "vol shift analysis"]
+    },
+
+    "career": {
+      "description": "Transitioning from quantitative trading PM to AI engineering / FDE roles",
+      "current_role": {
+        "title": "Co-Head Vol-Arb",
+        "company": "HAP Capital",
+        "period": "2023-2026"
+      },
+      "previous_roles": [
+        {"title": "Equity Options PM", "company": "Gelber Group", "period": "2018-2023"},
+        {"title": "Options Trader", "company": "PEAK6", "period": "2016-2018"},
+        {"title": "Engineer", "company": "GE Energy", "period": null},
+        {"title": "Intern", "company": "NASA", "period": null}
+      ],
+      "education": [
+        {"degree": "BS Economics + Mathematics", "school": "Emory University"},
+        {"degree": "BS Mechanical Engineering", "school": "Georgia Institute of Technology"}
+      ],
+      "target_roles": [
+        {"tier": 0, "role": "Field Engineer / FDE", "company": "OpenAI", "notes": "North Star target"},
+        {"tier": 1, "companies": ["Scale AI", "Hebbia", "Finster"], "role_type": "AI Engineering / FDE"},
+        {"tier": 2, "role_type": "GTM / Solutions Engineering at AI companies"},
+        {"tier": 3, "role_type": "Stretch roles at top AI labs"}
+      ],
+      "interview_pipelines": {
+        "ai_companies": ["Browserbase", "AgentSmyth", "OpenAI Residency"],
+        "hedge_funds": ["WallEye", "HRT", "Volterra", "Trexquant", "Capstone"]
+      },
+      "positioning": "FDE-style - combines deep domain expertise (trading/finance) with hands-on AI engineering. The pitch: 8-9yr PM/trader who deliberately transitioned to building AI systems. Engineering/math mindset is the through-line."
+    },
+
+    "learning": {
+      "description": "Deepening AI engineering knowledge through structured study and hands-on building",
+      "topics": [
+        "AI agent architecture and memory patterns",
+        "RAG (Retrieval Augmented Generation) pipelines",
+        "Vector databases (ChromaDB, embeddings)",
+        "LLM API patterns (structured output, tool use, streaming)",
+        "Canonical code structure for AI projects",
+        "Bash/CLI proficiency",
+        "Claude API best practices (Boris Cherny patterns)",
+        "LangChain-like structures and alternatives",
+        "Full-stack web development (FastAPI, Next.js)",
+        "Prompt engineering and two-call security patterns"
+      ],
+      "reference_materials": "Architecture_Coding Documents folder with best practices, workflow setup, and 'To Know' reference docs",
+      "approach": "Learn by building - each project (ImportantDigest, Morning Report, TradingStrategy) is a vehicle for learning new patterns"
+    }
+  },
+
+  "interest_tags": {
+    "high": [
+      "AI agents",
+      "LLM applications",
+      "Claude API",
+      "trading systems",
+      "options volatility",
+      "AI infrastructure capex",
+      "RAG pipelines",
+      "vector databases",
+      "personal AI tools",
+      "career transition to AI",
+      "FDE roles",
+      "prompt engineering",
+      "Python tooling",
+      "financial data pipelines",
+      "pre-market analysis"
+    ],
+    "low": [
+      "generic web development",
+      "mobile app development",
+      "blockchain/crypto",
+      "social media marketing",
+      "UI/UX design theory",
+      "enterprise SaaS",
+      "DevOps/infrastructure (unless AI-related)"
+    ]
+  },
+
+  "content_preferences": {
+    "preferred_formats": ["technical deep-dives", "implementation guides", "architecture breakdowns", "trading thesis analysis"],
+    "preferred_length": "concise with actionable takeaways",
+    "flag_if": ["directly mentions tools/libraries in active projects", "contains trading thesis relevant to watchlist", "discusses interview prep for target companies", "covers AI agent patterns or memory systems"],
+    "skip_if": ["generic motivational content", "basic tutorials on known topics", "news without actionable insight", "content older than 6 months unless foundational"]
+  }
+}
