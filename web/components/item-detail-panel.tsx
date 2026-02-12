@@ -21,7 +21,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ScoreBadge } from "@/components/score-badge";
 import { PriorityBadge } from "@/components/priority-badge";
 import { TypeBadge } from "@/components/type-badge";
-import { ExternalLink, Trash2, ChevronDown, Sparkles } from "lucide-react";
+import { SendToAgentDialog } from "@/components/send-to-agent-dialog";
+import { ExternalLink, Trash2, ChevronDown, Sparkles, Bot, MessageSquare } from "lucide-react";
+import { useRouter } from "next/navigation";
 
 interface ItemDetailPanelProps {
   itemId: number | null;
@@ -31,9 +33,11 @@ interface ItemDetailPanelProps {
 }
 
 export function ItemDetailPanel({ itemId, open, onClose, onDeleted }: ItemDetailPanelProps) {
+  const router = useRouter();
   const { data: item, isLoading } = useItem(itemId);
   const { trigger: deleteItem, isMutating: isDeleting } = useDeleteItem();
   const [textOpen, setTextOpen] = useState(false);
+  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
 
   const handleDelete = async () => {
     if (!itemId) return;
@@ -198,6 +202,43 @@ export function ItemDetailPanel({ itemId, open, onClose, onDeleted }: ItemDetail
                   <p>Cost: ${item.cost.toFixed(4)} ({item.input_tokens.toLocaleString()} in / {item.output_tokens.toLocaleString()} out)</p>
                   {item.source_file && <p>Source: {item.source_file}</p>}
                 </div>
+
+                <Separator />
+
+                {/* Actions */}
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-1"
+                    onClick={() => {
+                      const query = `Tell me about "${item.title}" — what are the key insights and how does it connect to my work?`;
+                      router.push(`/dashboard/chat?item=${itemId}&q=${encodeURIComponent(query)}`);
+                      onClose();
+                    }}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Ask about this
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-1"
+                    onClick={() => setAgentDialogOpen(true)}
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    Send to Agent 2
+                  </Button>
+                </div>
+
+                {itemId && (
+                  <SendToAgentDialog
+                    itemId={itemId}
+                    itemTitle={item.title || "Untitled"}
+                    open={agentDialogOpen}
+                    onOpenChange={setAgentDialogOpen}
+                  />
+                )}
 
                 <Separator />
 

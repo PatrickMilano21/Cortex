@@ -12,6 +12,16 @@ import type {
   ProfileResponse,
   ListFilters,
   SuggestionsResponse,
+  AgentSuggestionListResponse,
+  AgentSuggestRequest,
+  AgentSuggestResponse,
+  AgentApproveResponse,
+  AgentExecuteResponse,
+  AgentRejectResponse,
+  ConversationListResponse,
+  Conversation,
+  MessageListResponse,
+  ChatStatsResponse,
 } from "@/lib/types";
 
 // --- Read hooks ---
@@ -94,4 +104,137 @@ async function dismissSuggestionFetcher(
   { arg }: { arg: { topic: string } }
 ): Promise<{ status: string; topic: string }> {
   return postJSON(`/api/suggestions/${encodeURIComponent(arg.topic)}/dismiss`, {});
+}
+
+export function useDismissSuggestion() {
+  return useSWRMutation("/api/suggestions/dismiss", dismissSuggestionFetcher);
+}
+
+// --- Agent 2 hooks ---
+
+export function useAgentSuggestions(status?: string, domain?: string) {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (domain) params.set("domain", domain);
+  const qs = params.toString();
+  return useSWR<AgentSuggestionListResponse>(
+    `/api/agent/suggestions${qs ? `?${qs}` : ""}`,
+    fetcher,
+  );
+}
+
+async function sendToAgentFetcher(
+  _key: string,
+  { arg }: { arg: AgentSuggestRequest }
+): Promise<AgentSuggestResponse> {
+  return postJSON<AgentSuggestResponse>("/api/agent/suggest", arg);
+}
+
+export function useSendToAgent() {
+  return useSWRMutation("/api/agent/suggest", sendToAgentFetcher);
+}
+
+async function approveAgentSuggestionFetcher(
+  _key: string,
+  { arg }: { arg: { id: number; reason?: string } }
+): Promise<AgentApproveResponse> {
+  return postJSON<AgentApproveResponse>(
+    `/api/agent/suggestions/${arg.id}/approve`,
+    { reason: arg.reason },
+  );
+}
+
+export function useApproveAgentSuggestion() {
+  return useSWRMutation("/api/agent/suggestions/approve", approveAgentSuggestionFetcher);
+}
+
+async function executeAgentSuggestionFetcher(
+  _key: string,
+  { arg }: { arg: { id: number } }
+): Promise<AgentExecuteResponse> {
+  return postJSON<AgentExecuteResponse>(
+    `/api/agent/suggestions/${arg.id}/execute`,
+    {},
+  );
+}
+
+export function useExecuteAgentSuggestion() {
+  return useSWRMutation("/api/agent/suggestions/execute", executeAgentSuggestionFetcher);
+}
+
+async function rejectAgentSuggestionFetcher(
+  _key: string,
+  { arg }: { arg: { id: number; reason?: string } }
+): Promise<AgentRejectResponse> {
+  return postJSON<AgentRejectResponse>(
+    `/api/agent/suggestions/${arg.id}/reject`,
+    { reason: arg.reason },
+  );
+}
+
+export function useRejectAgentSuggestion() {
+  return useSWRMutation("/api/agent/suggestions/reject", rejectAgentSuggestionFetcher);
+}
+
+async function editAgentSuggestionFetcher(
+  _key: string,
+  { arg }: { arg: { id: number; proposed_content: string } }
+): Promise<{ status: string; id: number }> {
+  return postJSON(`/api/agent/suggestions/${arg.id}/edit`, {
+    proposed_content: arg.proposed_content,
+  });
+}
+
+export function useEditAgentSuggestion() {
+  return useSWRMutation("/api/agent/suggestions/edit", editAgentSuggestionFetcher);
+}
+
+// --- Chat hooks ---
+
+export function useConversations(limit = 50) {
+  return useSWR<ConversationListResponse>(
+    `/api/chat/conversations?limit=${limit}`,
+    fetcher,
+  );
+}
+
+export function useConversation(id: number | null) {
+  return useSWR<Conversation>(
+    id ? `/api/chat/conversations/${id}` : null,
+    fetcher,
+  );
+}
+
+export function useConversationMessages(id: number | null, limit = 20) {
+  return useSWR<MessageListResponse>(
+    id ? `/api/chat/conversations/${id}/messages?limit=${limit}` : null,
+    fetcher,
+    { revalidateOnFocus: false },
+  );
+}
+
+export function useChatStats() {
+  return useSWR<ChatStatsResponse>("/api/chat/stats", fetcher);
+}
+
+async function deleteConversationFetcher(
+  _key: string,
+  { arg }: { arg: { id: number } },
+): Promise<{ deleted: boolean; id: number }> {
+  return deleteRequest(`/api/chat/conversations/${arg.id}`);
+}
+
+export function useDeleteConversation() {
+  return useSWRMutation("/api/chat/conversations/delete", deleteConversationFetcher);
+}
+
+async function endConversationFetcher(
+  _key: string,
+  { arg }: { arg: { id: number } },
+): Promise<{ status: string; summary: Record<string, unknown> | null }> {
+  return postJSON(`/api/chat/conversations/${arg.id}/end`, {});
+}
+
+export function useEndConversation() {
+  return useSWRMutation("/api/chat/conversations/end", endConversationFetcher);
 }

@@ -1,76 +1,94 @@
 {
   "name": "Patrick Milano",
-  "summary": "PM & Systems Leader transitioning from 8+ years in options trading to AI engineering. Combines deep quantitative finance experience with hands-on AI project building. Targeting FDE/AI engineer roles while actively trading a personal account.",
+  "summary": "Portfolio Manager & Systems Leader with 8+ years in equity options trading, now building AI-powered decision systems. Combines deep quantitative finance experience (vol-arb, PCA risk decomposition, multi-factor scoring) with hands-on AI engineering (full-stack pipelines, agent architectures, MCP servers). Targeting FDE/AI engineer roles at AI companies and hedge funds seeking Head of AI. Core thesis: information is becoming a commodity — durable edge is decision structure under uncertainty.",
 
   "domains": {
     "engineering": {
-      "description": "Building AI-powered tools and learning modern engineering patterns",
+      "description": "Building production AI systems with emphasis on agent architecture, structured outputs, eval-gated learning, and deterministic-core-with-AI-layer patterns",
       "active_projects": [
         {
           "name": "ImportantDigest",
           "status": "active",
-          "description": "Personal intelligence briefing system - ingests content from multiple sources, classifies, extracts, summarizes via Claude, and scores relevance against user profile",
-          "tech_stack": ["Python", "Anthropic Claude API", "trafilatura", "newspaper4k", "youtube-transcript-api", "yt-dlp", "python-docx"],
-          "current_phase": "Adding profile system and relevance scoring engine"
+          "description": "Personal intelligence briefing system — 4-stage AI pipeline (ingest → summarize → score → novelty), relevance scoring against living profile, connection analysis to active projects, Agent 2 implementation agent, MCP server, web dashboard",
+          "tech_stack": ["Python", "FastAPI", "SQLite/FTS5", "Anthropic Claude API", "OpenAI Embeddings", "Next.js 15", "TypeScript", "Tailwind v4", "shadcn/ui", "MCP"],
+          "current_phase": "Agent 2 complete, next: Chat with Digest (RAG conversational interface)"
         },
         {
           "name": "Morning Report",
           "status": "active",
-          "description": "Automated pre-market briefing system that scrapes financial news, earnings, and market data to generate a daily trading report",
-          "tech_stack": ["Python"],
-          "current_phase": "On GitHub, iterating"
+          "description": "Automated pre-market briefing — browser automation via Browserbase/Stagehand scraping Yahoo Finance, Google News, MarketWatch, Vital Knowledge. Multi-source aggregation with concurrent processing, graceful degradation, Pydantic validation, per-ticker sentiment analysis",
+          "tech_stack": ["Python", "Browserbase", "Stagehand", "OpenAI API", "Pydantic"],
+          "current_phase": "On GitHub, production-ready"
         },
         {
-          "name": "NEWS Digest Engine",
+          "name": "News Digest Engine",
           "status": "active",
-          "description": "News aggregation and summarization pipeline - predecessor/sibling to ImportantDigest",
-          "tech_stack": ["Python"],
-          "current_phase": "On GitHub"
+          "description": "FastAPI news ingestion and summarization service — predecessor to ImportantDigest. Request tracking, structured logging, eval harness (100% pass rate on 50 test cases), standardized error handling",
+          "tech_stack": ["Python", "FastAPI", "SQLite"],
+          "current_phase": "On GitHub, stable"
         },
         {
           "name": "TradingStrategy",
           "status": "active",
-          "description": "Algorithmic trading strategy implementation",
-          "tech_stack": ["Python"],
-          "current_phase": "Not yet pushed to GitHub"
-        },
-        {
-          "name": "Wealth-Planning Agent",
-          "status": "concept",
-          "description": "AI agent for personal wealth management and financial planning",
-          "tech_stack": ["Python"],
-          "current_phase": "Design phase"
+          "description": "Deterministic trading decision engine for single-name equity options volatility — 5-layer pipeline (FairVol → Features → Scoring → Risk → Sizing). Processes market snapshots into auditable trade recommendations with timestamped artifacts, HTML reports, and structured evaluation metrics",
+          "tech_stack": ["Python", "Pydantic", "Jinja2", "pytest"],
+          "current_phase": "On GitHub, private repo"
         },
         {
           "name": "Personal Assistant",
           "status": "concept",
-          "description": "Personal AI assistant with backbone architecture",
+          "description": "Personal AI assistant with backbone architecture for task management and knowledge retrieval",
           "tech_stack": ["Python"],
           "current_phase": "Design phase"
         }
       ],
-      "skills": ["Python", "Claude API", "web scraping", "API integration", "data pipelines", "structured output parsing"],
-      "learning": ["AI agent architecture", "vector databases", "RAG patterns", "LangChain-style structures", "canonical code structure", "vibe coding workflows"]
+      "skills": [
+        "Python", "FastAPI", "Next.js", "TypeScript", "SQLite/FTS5",
+        "Claude API (Sonnet + Haiku)", "OpenAI API (embeddings)",
+        "MCP server development", "browser automation (Browserbase/Stagehand)",
+        "vector search (hybrid cosine + BM25)", "structured output parsing",
+        "eval harnesses", "agent architecture", "two-call security separation",
+        "Tailwind CSS", "shadcn/ui", "SWR", "Pydantic"
+      ],
+      "learning": [
+        "AI agent memory patterns (3-layer: raw → computed → curated)",
+        "RAG pipelines with citation grounding",
+        "eval-gated learning loops",
+        "production LLM patterns (schema-first, fail-closed, ACL-filtered retrieval)",
+        "multi-agent synthesis architecture",
+        "contextual bandits for dynamic sizing"
+      ]
     },
 
     "trading": {
-      "description": "Active personal account trading focused on AI infrastructure capex theme and options strategies",
-      "strategies": ["AI infrastructure capex thesis", "options vol-arb", "thematic equity investing"],
+      "description": "8+ years equity options trading with a quantitative, systems-first approach. Built fair vol models, multi-factor scoring frameworks, and PCA risk decomposition. Core thesis: policy mapping (decision structure under uncertainty) beats faster information retrieval.",
+      "strategies": ["equity options vol-arb", "AI infrastructure capex thesis", "multi-factor signal scoring", "regime-aware positioning"],
       "key_themes": [
         {
           "name": "AI Capex Cycle",
-          "description": "Hyperscaler capital expenditure on AI infrastructure - tracking AMZN ($200B), GOOGL ($175-185B), META ($115-135B), MSFT, TSLA, AAPL spend and downstream beneficiaries",
+          "description": "Hyperscaler capital expenditure on AI infrastructure — tracking spend and downstream beneficiaries across orders",
           "tickers": ["AMZN", "GOOGL", "META", "MSFT", "TSLA", "AAPL"],
           "order_analysis": "1st order (hyperscalers), 2nd order (chip/infra suppliers), 3rd order (power/cooling/datacenter)"
+        },
+        {
+          "name": "Policy Mapping vs Forecasting",
+          "description": "Decision-support framework: regime classification, asymmetric error costs, propagation maps, change-my-mind triggers. Forecasting only valuable when earned (mechanical market-structure effects or empirically validated alpha)."
         }
       ],
       "watchlist_size": 188,
-      "experience": "8+ years equity options trading at HAP Capital, Gelber Group, PEAK6",
-      "systems_built": ["fair vol framework", "multivariate regression models", "PCA for risk decomposition", "surface tools GUI", "risk management GUI", "earnings analysis tools", "vol shift analysis"]
+      "experience": "8+ years equity options trading at HAP Capital (Co-Head Vol-Arb), Gelber Group (Equity Options PM), PEAK6 (Options Trader)",
+      "systems_built": [
+        "fair vol framework (RV blend + regime-dependent IV-RV premium)",
+        "multivariate regression models with regime-split coefficients",
+        "PCA risk decomposition (level/slope/skew factor Greeks)",
+        "cross-sectional scoring with z-scored factor blocks",
+        "walk-forward validation with rolling windows",
+        "surface tools GUI", "risk management GUI", "earnings analysis tools"
+      ]
     },
 
     "career": {
-      "description": "Transitioning from quantitative trading PM to AI engineering / FDE roles",
+      "description": "Transitioning from quantitative trading PM to AI engineering / FDE roles. Positioning: 8+ year PM/trader who deliberately built AI systems to solve real problems. Engineering/math mindset is the through-line. Dual degree background (Emory Economics+Math, Georgia Tech Mechanical Engineering).",
       "current_role": {
         "title": "Co-Head Vol-Arb",
         "company": "HAP Capital",
@@ -88,69 +106,84 @@
       ],
       "target_roles": [
         {"tier": 0, "role": "Field Engineer / FDE", "company": "OpenAI", "notes": "North Star target"},
-        {"tier": 1, "companies": ["Scale AI", "Hebbia", "Finster"], "role_type": "AI Engineering / FDE"},
-        {"tier": 2, "role_type": "GTM / Solutions Engineering at AI companies"},
-        {"tier": 3, "role_type": "Stretch roles at top AI labs"}
+        {"tier": 1, "companies": ["Scale AI", "Hebbia", "Finster", "Mistral"], "role_type": "AI Engineering / FDE"},
+        {"tier": 2, "companies": ["Anthropic", "Google DeepMind", "BlackRock AI"], "role_type": "AI Engineering / Research Engineering"},
+        {"tier": 3, "companies": ["Walleye", "Optiver", "Capstone", "Two Sigma", "Citadel"], "role_type": "Head of AI / Quant AI Engineer"}
       ],
-      "interview_pipelines": {
-        "ai_companies": ["Browserbase", "AgentSmyth", "OpenAI Residency"],
-        "hedge_funds": ["WallEye", "HRT", "Volterra", "Trexquant", "Capstone"]
-      },
-      "positioning": "FDE-style - combines deep domain expertise (trading/finance) with hands-on AI engineering. The pitch: 8-9yr PM/trader who deliberately transitioned to building AI systems. Engineering/math mindset is the through-line."
+      "positioning": "FDE-style — combines deep domain expertise (trading/finance) with hands-on AI engineering. Not faster summaries — better decision structure under uncertainty. 4 production projects demonstrating full-stack AI capability. The pitch: PM who sees what AI can do for trading desks and built the systems to prove it."
     },
 
     "learning": {
-      "description": "Deepening AI engineering knowledge through structured study and hands-on building",
+      "description": "Deepening AI engineering knowledge through building production systems. Each project is a vehicle for learning new patterns.",
       "topics": [
-        "AI agent architecture and memory patterns",
-        "RAG (Retrieval Augmented Generation) pipelines",
-        "Vector databases (ChromaDB, embeddings)",
-        "LLM API patterns (structured output, tool use, streaming)",
-        "Canonical code structure for AI projects",
-        "Bash/CLI proficiency",
-        "Claude API best practices (Boris Cherny patterns)",
-        "LangChain-like structures and alternatives",
-        "Full-stack web development (FastAPI, Next.js)",
-        "Prompt engineering and two-call security patterns"
+        "AI agent architecture and multi-agent orchestration",
+        "RAG pipelines with hybrid retrieval (vector + BM25)",
+        "MCP server development and tool design",
+        "Production LLM patterns (structured outputs, tool use, eval harnesses)",
+        "Full-stack development (FastAPI + Next.js + TypeScript)",
+        "Browser automation at scale (Browserbase/Stagehand)",
+        "Prompt engineering and two-call security patterns",
+        "ML for trading: PCA, regime-split regressions, walk-forward validation",
+        "Tree-based methods for non-linear signal interactions",
+        "Contextual bandits for dynamic position sizing"
       ],
-      "reference_materials": "Architecture_Coding Documents folder with best practices, workflow setup, and 'To Know' reference docs",
-      "approach": "Learn by building - each project (ImportantDigest, Morning Report, TradingStrategy) is a vehicle for learning new patterns"
+      "reference_materials": "ALL_FILES knowledge base — 15 distilled reference docs across career, projects, engineering, trading, and targets domains",
+      "approach": "Learn by building — ImportantDigest (agent architecture, MCP, RAG), Morning Report (browser automation, concurrency), TradingStrategy (deterministic pipelines, structured evaluation), News Digest Engine (eval harnesses, structured logging)"
     }
   },
 
   "interest_tags": {
     "high": [
-      "AI agents",
-      "LLM applications",
-      "Claude API",
-      "trading systems",
-      "options volatility",
-      "AI infrastructure capex",
-      "RAG pipelines",
-      "vector databases",
-      "personal AI tools",
-      "career transition to AI",
-      "FDE roles",
-      "prompt engineering",
-      "Python tooling",
+      "AI agents and agent memory",
+      "LLM applications in production",
+      "Claude API and Anthropic tooling",
+      "MCP servers and tool design",
+      "trading systems and vol surfaces",
+      "options volatility and Greeks",
+      "AI infrastructure capex cycle",
+      "RAG and hybrid retrieval",
+      "eval harnesses and golden datasets",
+      "policy mapping and decision frameworks",
+      "hedge fund AI workflows",
+      "structured outputs and schema-first design",
+      "browser automation",
+      "Python tooling and FastAPI",
       "financial data pipelines",
-      "pre-market analysis"
+      "FDE and AI engineering roles",
+      "regime detection and signal scoring",
+      "prompt injection and LLM security"
     ],
     "low": [
-      "generic web development",
+      "generic web development tutorials",
       "mobile app development",
       "blockchain/crypto",
       "social media marketing",
       "UI/UX design theory",
-      "enterprise SaaS",
-      "DevOps/infrastructure (unless AI-related)"
+      "enterprise SaaS sales",
+      "DevOps/infrastructure (unless AI-related)",
+      "basic programming tutorials"
     ]
   },
 
   "content_preferences": {
-    "preferred_formats": ["technical deep-dives", "implementation guides", "architecture breakdowns", "trading thesis analysis"],
+    "preferred_formats": ["technical deep-dives", "implementation guides", "architecture breakdowns", "trading thesis analysis", "agent design patterns", "eval methodology"],
     "preferred_length": "concise with actionable takeaways",
-    "flag_if": ["directly mentions tools/libraries in active projects", "contains trading thesis relevant to watchlist", "discusses interview prep for target companies", "covers AI agent patterns or memory systems"],
-    "skip_if": ["generic motivational content", "basic tutorials on known topics", "news without actionable insight", "content older than 6 months unless foundational"]
+    "flag_if": [
+      "directly mentions tools/libraries in active projects",
+      "contains trading thesis relevant to watchlist or vol-arb",
+      "discusses AI agent architecture, memory, or orchestration patterns",
+      "covers hedge fund AI workflows or decision support systems",
+      "mentions target companies (OpenAI, Scale AI, Anthropic, Walleye, etc.)",
+      "discusses MCP, structured outputs, or eval harnesses",
+      "covers policy mapping, regime detection, or decision frameworks"
+    ],
+    "skip_if": [
+      "generic motivational content",
+      "basic tutorials on known topics",
+      "news without actionable insight",
+      "content older than 6 months unless foundational",
+      "crypto/blockchain focus",
+      "enterprise SaaS marketing"
+    ]
   }
 }

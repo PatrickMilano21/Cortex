@@ -603,7 +603,7 @@ def _cmd_rescore_novelty() -> None:
                 update_topic_suggestions(new_topics, item["id"], db)
 
             scored += 1
-            print(f"  [{scored}/{len(unscored)}] {title[:50]} → novelty {nov_score}/10")
+            print(f"  [{scored}/{len(unscored)}] {title[:50]} -> novelty {nov_score}/10")
 
         except Exception as e:
             print(f"  Error scoring {title[:50]}: {e}")
@@ -835,16 +835,11 @@ def main():
                     print(f"  >> Novelty scoring error: {e}")
                     novelty_result = None
 
-            # Generate markdown
+            # Generate filename for DB reference
             title = summary["title"] or f"item-{i}"
             slug = slugify(title)
             date = datetime.now().strftime("%Y-%m-%d")
             filename = f"{date}_{slug}.md"
-
-            md_content = generate_markdown(item, summary, relevance=relevance,
-                                           connections=connections, novelty=novelty_result)
-            output_path = OUTPUT_DIR / filename
-            output_path.write_text(md_content, encoding="utf-8")
 
             # Save to database
             if db:
@@ -890,28 +885,22 @@ def main():
                 if novelty_result and novelty_result.get("new_topics"):
                     update_topic_suggestions(novelty_result["new_topics"], row_id, db)
 
-            # Append to digest log
-            append_to_digest_log(item, summary, relevance, connections, item_cost, DIGEST_LOG,
-                                 novelty=novelty_result)
-
-            print(f"  Saved: output/{filename}")
+            print(f"  Saved to database: {title}")
             saved_count += 1
 
         except Exception as e:
             error_count += 1
             print(f"  >> ERROR: {e}")
             print(f"  >> Skipping this item, continuing with next")
-            append_to_error_log(item, e, ERROR_LOG)
 
     # Print cost summary
     cost_tracker.print_summary()
 
-    print(f"\n  {saved_count} summaries saved to output/")
+    print(f"\n  {saved_count} items saved to database")
     if skipped_count:
         print(f"  {skipped_count} items skipped (cost guardrails)")
     if error_count:
-        print(f"  {error_count} items failed (see output/error_log.md)")
-    print(f"  Digest log: output/digest_log.md")
+        print(f"  {error_count} items failed")
     print(f"{'=' * 60}")
 
 

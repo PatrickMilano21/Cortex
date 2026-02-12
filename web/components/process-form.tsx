@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScoreBadge } from "@/components/score-badge";
 import { PriorityBadge } from "@/components/priority-badge";
-import { Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { Loader2, CheckCircle2, AlertCircle, Bot } from "lucide-react";
+import { SendToAgentDialog } from "@/components/send-to-agent-dialog";
 import type { ProcessResponse } from "@/lib/types";
 
 export function ProcessForm() {
@@ -19,6 +20,7 @@ export function ProcessForm() {
   const { trigger, isMutating } = useProcessItem();
   const [result, setResult] = useState<ProcessResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
 
   const handleSubmitUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,12 +137,29 @@ export function ProcessForm() {
               <PriorityBadge priority={result.relevance_priority} />
               <span className="text-xs text-muted-foreground">${result.cost.toFixed(4)}</span>
             </div>
-            <Link
-              href={`/dashboard/browse?selected=${result.id}`}
-              className="inline-block text-sm text-primary hover:underline"
-            >
-              View in Browse →
-            </Link>
+            <div className="flex items-center gap-3">
+              <Link
+                href={`/dashboard/browse?selected=${result.id}`}
+                className="inline-block text-sm text-primary hover:underline"
+              >
+                View in Browse →
+              </Link>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1"
+                onClick={() => setAgentDialogOpen(true)}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                Send to Agent 2
+              </Button>
+            </div>
+            <SendToAgentDialog
+              itemId={result.id}
+              itemTitle={result.title}
+              open={agentDialogOpen}
+              onOpenChange={setAgentDialogOpen}
+            />
           </CardContent>
         </Card>
       )}

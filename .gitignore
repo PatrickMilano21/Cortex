@@ -3,7 +3,7 @@
 .env.*
 
 # Python
-__pycache__/
+**/__pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
@@ -24,9 +24,12 @@ web/out/
 # SQLite databases
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 
 # Vector store data
 profile/vector_store/
+profile/chroma_db/
 
 # Cost logs
 cost_log.json
@@ -49,5 +52,12 @@ output/
 # Input files (user content)
 input/
 
-# Word docs with user data
+# User data files
+*.docx
 ~$*.docx
+
+# Build artifacts
+web/tsconfig.tsbuildinfo
+
+# Claude Code local settings
+.claude/

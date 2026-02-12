@@ -5,11 +5,14 @@ tags, and takeaways. Replaces manual browsing of output/ markdown files.
 """
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from pathlib import Path
 
 from config import DB_PATH
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA = """
@@ -84,6 +87,7 @@ class DigestDatabase:
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -122,6 +126,179 @@ class DigestDatabase:
                 created_at TEXT DEFAULT (datetime('now'))
             );
         """)
+
+        # --- Agent 2 tables ---
+        self._conn.executescript("""
+            CREATE TABLE IF NOT EXISTS agent_suggestions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                digest_item_id INTEGER NOT NULL,
+                suggestion_type TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                proposed_content TEXT,
+                target_path TEXT,
+                evidence TEXT NOT NULL DEFAULT '',
+                confidence TEXT NOT NULL DEFAULT 'medium',
+                status TEXT NOT NULL DEFAULT 'pending',
+                user_reason TEXT,
+                user_instructions TEXT DEFAULT '',
+                input_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                cost_usd REAL DEFAULT 0.0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                decided_at TEXT,
+                executed_at TEXT,
+                FOREIGN KEY (digest_item_id) REFERENCES items(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_suggestions_status ON agent_suggestions(status);
+            CREATE INDEX IF NOT EXISTS idx_agent_suggestions_domain ON agent_suggestions(domain);
+            CREATE INDEX IF NOT EXISTS idx_agent_suggestions_item ON agent_suggestions(digest_item_id);
+
+            CREATE TABLE IF NOT EXISTS agent_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                suggestion_id INTEGER NOT NULL,
+                outcome TEXT NOT NULL,
+                user_reason TEXT,
+                suggestion_type TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                confidence TEXT NOT NULL,
+                suggestion_title TEXT DEFAULT '',
+                source_item_title TEXT DEFAULT '',
+                target_path TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (suggestion_id) REFERENCES agent_suggestions(id)
+            );
+
+            -- Migration: add user_instructions column if missing (for existing DBs)
+            -- Wrapped in executescript, errors ignored by the try/except below
+        """)
+
+        # Idempotent migration for user_instructions column
+        try:
+            self._conn.execute(
+                "ALTER TABLE agent_suggestions ADD COLUMN user_instructions TEXT DEFAULT ''"
+            )
+        except sqlite3.OperationalError:
+            pass  # column already exists
+
+        self._conn.executescript("""
+            CREATE TABLE IF NOT EXISTS agent_preference_profile (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                acceptance_stats TEXT NOT NULL DEFAULT '{}',
+                domain_stats TEXT NOT NULL DEFAULT '{}',
+                patterns TEXT NOT NULL DEFAULT '{}',
+                total_outcomes INTEGER DEFAULT 0,
+                last_outcome_at TEXT,
+                computed_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+        """)
+
+        # --- Chat tables ---
+        self._conn.executescript("""
+            CREATE TABLE IF NOT EXISTS chat_conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT 'haiku',
+                metadata TEXT DEFAULT '{}',
+                summary TEXT,
+                message_count INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                sources_used TEXT DEFAULT '[]',
+                model_used TEXT DEFAULT '',
+                cost_usd REAL DEFAULT 0.0,
+                input_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT (datetime('now')),
+                FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_conv
+                ON chat_messages(conversation_id);
+
+            CREATE TABLE IF NOT EXISTS episodic_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                domain TEXT DEFAULT '',
+                outcome TEXT DEFAULT '',
+                context TEXT DEFAULT '',
+                confidence REAL DEFAULT 1.0,
+                source_type TEXT DEFAULT '',
+                source_id INTEGER DEFAULT 0,
+                superseded_by INTEGER,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+        """)
+
+        # FTS5 for episodic events
+        try:
+            self._conn.executescript("""
+                CREATE VIRTUAL TABLE IF NOT EXISTS episodic_events_fts USING fts5(
+                    topic, outcome, context,
+                    content='episodic_events', content_rowid='id'
+                );
+
+                CREATE TRIGGER IF NOT EXISTS episodic_ai AFTER INSERT ON episodic_events BEGIN
+                    INSERT INTO episodic_events_fts(rowid, topic, outcome, context)
+                    VALUES (new.id, new.topic, new.outcome, new.context);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS episodic_ad AFTER DELETE ON episodic_events BEGIN
+                    INSERT INTO episodic_events_fts(episodic_events_fts, rowid, topic, outcome, context)
+                    VALUES ('delete', old.id, old.topic, old.outcome, old.context);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS episodic_au AFTER UPDATE ON episodic_events BEGIN
+                    INSERT INTO episodic_events_fts(episodic_events_fts, rowid, topic, outcome, context)
+                    VALUES ('delete', old.id, old.topic, old.outcome, old.context);
+                    INSERT INTO episodic_events_fts(rowid, topic, outcome, context)
+                    VALUES (new.id, new.topic, new.outcome, new.context);
+                END;
+            """)
+        except sqlite3.OperationalError as e:
+            logger.warning("FTS5 init (episodic_events): %s", e)
+
+        # FTS5 for conversation summaries (searches title + summary text)
+        try:
+            self._conn.executescript("""
+                CREATE VIRTUAL TABLE IF NOT EXISTS chat_conversations_fts USING fts5(
+                    title, summary,
+                    content='chat_conversations', content_rowid='id'
+                );
+
+                CREATE TRIGGER IF NOT EXISTS chat_conv_ai AFTER INSERT ON chat_conversations BEGIN
+                    INSERT INTO chat_conversations_fts(rowid, title, summary)
+                    VALUES (new.id, COALESCE(new.title, ''),
+                            COALESCE(json_extract(new.summary, '$.summary_text'), '') || ' ' ||
+                            COALESCE(json_extract(new.summary, '$.topics_discussed'), ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS chat_conv_au AFTER UPDATE ON chat_conversations BEGIN
+                    INSERT INTO chat_conversations_fts(chat_conversations_fts, rowid, title, summary)
+                    VALUES ('delete', old.id, COALESCE(old.title, ''),
+                            COALESCE(json_extract(old.summary, '$.summary_text'), '') || ' ' ||
+                            COALESCE(json_extract(old.summary, '$.topics_discussed'), ''));
+                    INSERT INTO chat_conversations_fts(rowid, title, summary)
+                    VALUES (new.id, COALESCE(new.title, ''),
+                            COALESCE(json_extract(new.summary, '$.summary_text'), '') || ' ' ||
+                            COALESCE(json_extract(new.summary, '$.topics_discussed'), ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS chat_conv_ad AFTER DELETE ON chat_conversations BEGIN
+                    INSERT INTO chat_conversations_fts(chat_conversations_fts, rowid, title, summary)
+                    VALUES ('delete', old.id, old.title, COALESCE(old.summary, ''));
+                END;
+            """)
+        except sqlite3.OperationalError as e:
+            logger.warning("FTS5 init (chat_conversations): %s", e)
 
     def close(self) -> None:
         self._conn.close()
@@ -412,6 +589,546 @@ class DigestDatabase:
         )
         self._conn.commit()
         return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Agent 2: Suggestions
+    # ------------------------------------------------------------------
+
+    def save_suggestion(self, suggestion: dict) -> int:
+        """Insert an agent suggestion. Returns the row ID."""
+        cols = [
+            "digest_item_id", "suggestion_type", "domain", "title",
+            "description", "proposed_content", "target_path", "evidence",
+            "confidence", "status", "user_instructions",
+            "input_tokens", "output_tokens", "cost_usd",
+        ]
+        present = [(c, suggestion[c]) for c in cols if c in suggestion]
+        col_names = [c for c, _ in present]
+        values = [v for _, v in present]
+        placeholders = ", ".join(["?"] * len(col_names))
+        sql = f"INSERT INTO agent_suggestions ({', '.join(col_names)}) VALUES ({placeholders})"
+        cursor = self._conn.execute(sql, values)
+        self._conn.commit()
+        return cursor.lastrowid
+
+    def list_suggestions(
+        self,
+        status: str | None = None,
+        domain: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """List agent suggestions with optional filters."""
+        clauses: list[str] = []
+        params: list = []
+        if status:
+            clauses.append("s.status = ?")
+            params.append(status)
+        if domain:
+            clauses.append("s.domain = ?")
+            params.append(domain)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        sql = f"""
+            SELECT s.*, i.title AS source_title, i.url AS source_url,
+                   i.relevance_score AS source_score
+            FROM agent_suggestions s
+            JOIN items i ON s.digest_item_id = i.id
+            WHERE {where}
+            ORDER BY s.created_at DESC
+            LIMIT ?
+        """
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_suggestion(self, suggestion_id: int) -> dict | None:
+        """Get a single agent suggestion by ID, joined with source item."""
+        row = self._conn.execute(
+            """SELECT s.*, i.title AS source_title, i.url AS source_url,
+                      i.relevance_score AS source_score
+               FROM agent_suggestions s
+               JOIN items i ON s.digest_item_id = i.id
+               WHERE s.id = ?""",
+            (suggestion_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def update_suggestion_status(
+        self,
+        suggestion_id: int,
+        status: str,
+        user_reason: str | None = None,
+        edited_content: str | None = None,
+    ) -> bool:
+        """Update a suggestion's status. Returns True if found."""
+        updates = ["status = ?"]
+        params: list = [status]
+
+        if status in ("approved", "rejected"):
+            updates.append("decided_at = datetime('now')")
+        if status == "executed":
+            updates.append("executed_at = datetime('now')")
+        if user_reason is not None:
+            updates.append("user_reason = ?")
+            params.append(user_reason)
+        if edited_content is not None:
+            updates.append("proposed_content = ?")
+            params.append(edited_content)
+
+        params.append(suggestion_id)
+        sql = f"UPDATE agent_suggestions SET {', '.join(updates)} WHERE id = ?"
+        cursor = self._conn.execute(sql, params)
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def get_pending_suggestion_for_item(self, item_id: int) -> dict | None:
+        """Return a pending suggestion for a given item, or None."""
+        row = self._conn.execute(
+            """SELECT s.*, i.title AS source_title, i.url AS source_url,
+                      i.relevance_score AS source_score
+               FROM agent_suggestions s
+               JOIN items i ON s.digest_item_id = i.id
+               WHERE s.digest_item_id = ? AND s.status = 'pending'
+               ORDER BY s.created_at DESC LIMIT 1""",
+            (item_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_unprocessed_items(self, min_score: int = 6, limit: int = 20) -> list[dict]:
+        """Find high-score items not yet processed by Agent 2."""
+        sql = """
+            SELECT i.* FROM items i
+            LEFT JOIN agent_suggestions s ON i.id = s.digest_item_id
+            WHERE s.id IS NULL
+              AND i.relevance_score >= ?
+            ORDER BY i.created_at DESC
+            LIMIT ?
+        """
+        rows = self._conn.execute(sql, (min_score, limit)).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Agent 2: Outcomes & Preference Profile
+    # ------------------------------------------------------------------
+
+    def save_outcome(self, outcome: dict) -> int:
+        """Record an approve/reject outcome. Returns the row ID."""
+        cols = [
+            "suggestion_id", "outcome", "user_reason",
+            "suggestion_type", "domain", "confidence",
+            "suggestion_title", "source_item_title", "target_path",
+        ]
+        present = [(c, outcome[c]) for c in cols if c in outcome]
+        col_names = [c for c, _ in present]
+        values = [v for _, v in present]
+        placeholders = ", ".join(["?"] * len(col_names))
+        sql = f"INSERT INTO agent_outcomes ({', '.join(col_names)}) VALUES ({placeholders})"
+        cursor = self._conn.execute(sql, values)
+        self._conn.commit()
+        return cursor.lastrowid
+
+    def list_outcomes(self, limit: int = 50) -> list[dict]:
+        """List recent outcomes for history view."""
+        rows = self._conn.execute(
+            "SELECT * FROM agent_outcomes ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_recent_outcomes_for_prompt(self, limit: int = 10) -> list[dict]:
+        """Get recent outcomes with context for feeding into the agent prompt.
+
+        Returns compact records: outcome, type, domain, suggestion title,
+        source item title, user reason, and target path.
+        """
+        rows = self._conn.execute(
+            """SELECT outcome, suggestion_type, domain, suggestion_title,
+                      source_item_title, user_reason, target_path, created_at
+               FROM agent_outcomes
+               ORDER BY created_at DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_outcomes(
+        self,
+        suggestion_type: str | None = None,
+        domain: str | None = None,
+        outcome: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Search past outcomes by type, domain, or result."""
+        clauses: list[str] = []
+        params: list = []
+        if suggestion_type:
+            clauses.append("suggestion_type = ?")
+            params.append(suggestion_type)
+        if domain:
+            clauses.append("domain = ?")
+            params.append(domain)
+        if outcome:
+            clauses.append("outcome = ?")
+            params.append(outcome)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        sql = f"""SELECT * FROM agent_outcomes WHERE {where}
+                  ORDER BY created_at DESC LIMIT ?"""
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_preference_profile(self) -> dict | None:
+        """Get the computed preference profile (single row)."""
+        row = self._conn.execute(
+            "SELECT * FROM agent_preference_profile WHERE id = 1"
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        for field in ("acceptance_stats", "domain_stats", "patterns"):
+            val = d.get(field)
+            if isinstance(val, str):
+                try:
+                    d[field] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    d[field] = {}
+        return d
+
+    def update_preference_profile(
+        self,
+        acceptance_stats: dict,
+        domain_stats: dict,
+        patterns: dict,
+        total_outcomes: int,
+    ) -> None:
+        """Upsert the preference profile (single row, id=1)."""
+        self._conn.execute(
+            """INSERT INTO agent_preference_profile
+                   (id, acceptance_stats, domain_stats, patterns, total_outcomes,
+                    last_outcome_at, computed_at)
+               VALUES (1, ?, ?, ?, ?, datetime('now'), datetime('now'))
+               ON CONFLICT(id) DO UPDATE SET
+                   acceptance_stats = excluded.acceptance_stats,
+                   domain_stats = excluded.domain_stats,
+                   patterns = excluded.patterns,
+                   total_outcomes = excluded.total_outcomes,
+                   last_outcome_at = excluded.last_outcome_at,
+                   computed_at = excluded.computed_at""",
+            (json.dumps(acceptance_stats), json.dumps(domain_stats),
+             json.dumps(patterns), total_outcomes),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Chat: Conversations (Layer 1)
+    # ------------------------------------------------------------------
+
+    def create_conversation(self, title: str, model: str = "haiku") -> int:
+        """Create a new chat conversation. Returns the conversation id."""
+        cursor = self._conn.execute(
+            """INSERT INTO chat_conversations (title, model)
+               VALUES (?, ?)""",
+            (title[:80], model),
+        )
+        self._conn.commit()
+        return cursor.lastrowid
+
+    def get_conversation(self, conversation_id: int) -> dict | None:
+        """Get a single conversation by ID."""
+        row = self._conn.execute(
+            "SELECT * FROM chat_conversations WHERE id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        # Parse JSON fields
+        for field in ("metadata",):
+            val = d.get(field)
+            if isinstance(val, str):
+                try:
+                    d[field] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    d[field] = {}
+        if d.get("summary") and isinstance(d["summary"], str):
+            try:
+                d["summary"] = json.loads(d["summary"])
+            except (json.JSONDecodeError, TypeError):
+                pass
+        return d
+
+    def list_conversations(self, limit: int = 50) -> list[dict]:
+        """List conversations newest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM chat_conversations ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        results = []
+        for row in rows:
+            d = dict(row)
+            for field in ("metadata",):
+                val = d.get(field)
+                if isinstance(val, str):
+                    try:
+                        d[field] = json.loads(val)
+                    except (json.JSONDecodeError, TypeError):
+                        d[field] = {}
+            if d.get("summary") and isinstance(d["summary"], str):
+                try:
+                    d["summary"] = json.loads(d["summary"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            results.append(d)
+        return results
+
+    def update_conversation(self, conversation_id: int, **fields) -> bool:
+        """Update conversation fields (summary, metadata, title, model).
+
+        JSON-serializes dict values before storing.
+        """
+        allowed = {"title", "model", "metadata", "summary"}
+        updates = []
+        params: list = []
+        for key, val in fields.items():
+            if key not in allowed:
+                continue
+            if isinstance(val, (dict, list)):
+                val = json.dumps(val)
+            updates.append(f"{key} = ?")
+            params.append(val)
+        if not updates:
+            return False
+        updates.append("updated_at = datetime('now')")
+        params.append(conversation_id)
+        sql = f"UPDATE chat_conversations SET {', '.join(updates)} WHERE id = ?"
+        cursor = self._conn.execute(sql, params)
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def delete_conversation(self, conversation_id: int) -> bool:
+        """Delete a conversation and its messages. Returns True if found."""
+        self._conn.execute(
+            "DELETE FROM chat_messages WHERE conversation_id = ?",
+            (conversation_id,),
+        )
+        cursor = self._conn.execute(
+            "DELETE FROM chat_conversations WHERE id = ?",
+            (conversation_id,),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Chat: Messages (Layer 1)
+    # ------------------------------------------------------------------
+
+    def save_message(
+        self,
+        conversation_id: int,
+        role: str,
+        content: str,
+        sources_used: list | None = None,
+        model_used: str = "",
+        cost_usd: float = 0.0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> int:
+        """Save a chat message and increment conversation message_count.
+
+        Returns the message id.
+        """
+        sources_json = json.dumps(sources_used or [])
+        cursor = self._conn.execute(
+            """INSERT INTO chat_messages
+                   (conversation_id, role, content, sources_used,
+                    model_used, cost_usd, input_tokens, output_tokens)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (conversation_id, role, content, sources_json,
+             model_used, cost_usd, input_tokens, output_tokens),
+        )
+        self._conn.execute(
+            """UPDATE chat_conversations
+               SET message_count = message_count + 1, updated_at = datetime('now')
+               WHERE id = ?""",
+            (conversation_id,),
+        )
+        self._conn.commit()
+        return cursor.lastrowid
+
+    def get_conversation_messages(
+        self, conversation_id: int, limit: int = 20,
+    ) -> list[dict]:
+        """Get the most recent messages for a conversation (chronological).
+
+        Returns up to `limit` messages, ordered oldest-first.
+        """
+        rows = self._conn.execute(
+            """SELECT * FROM chat_messages
+               WHERE conversation_id = ?
+               ORDER BY id DESC
+               LIMIT ?""",
+            (conversation_id, limit),
+        ).fetchall()
+        results = []
+        for row in reversed(rows):  # reverse to chronological (oldest first)
+            d = dict(row)
+            val = d.get("sources_used")
+            if isinstance(val, str):
+                try:
+                    d["sources_used"] = json.loads(val)
+                except (json.JSONDecodeError, TypeError):
+                    d["sources_used"] = []
+            results.append(d)
+        return results
+
+    # ------------------------------------------------------------------
+    # Chat: Episodic Events (Layer 2)
+    # ------------------------------------------------------------------
+
+    def save_episodic_event(self, event: dict) -> int:
+        """Insert an episodic event. Returns the row ID."""
+        cols = [
+            "type", "topic", "domain", "outcome", "context",
+            "confidence", "source_type", "source_id",
+        ]
+        present = [(c, event[c]) for c in cols if c in event]
+        col_names = [c for c, _ in present]
+        values = [v for _, v in present]
+        placeholders = ", ".join(["?"] * len(col_names))
+        sql = f"INSERT INTO episodic_events ({', '.join(col_names)}) VALUES ({placeholders})"
+        cursor = self._conn.execute(sql, values)
+        self._conn.commit()
+        return cursor.lastrowid
+
+    def search_episodic_events(self, query: str, limit: int = 10) -> list[dict]:
+        """Full-text search over episodic events."""
+        if not query or not query.strip():
+            return []
+        words = re.findall(r"[\w]+", query)
+        if not words:
+            return []
+        fts_query = " ".join(f'"{w}"' for w in words)
+        sql = """
+            SELECT e.*, rank
+            FROM episodic_events_fts
+            JOIN episodic_events e ON e.id = episodic_events_fts.rowid
+            WHERE episodic_events_fts MATCH ?
+              AND e.superseded_by IS NULL
+            ORDER BY rank
+            LIMIT ?
+        """
+        rows = self._conn.execute(sql, (fts_query, limit)).fetchall()
+        results = []
+        for row in rows:
+            d = dict(row)
+            d.pop("rank", None)
+            results.append(d)
+        return results
+
+    def list_episodic_events(
+        self,
+        event_type: str | None = None,
+        domain: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """List episodic events with optional filters."""
+        clauses: list[str] = []
+        params: list = []
+        if event_type:
+            clauses.append("type = ?")
+            params.append(event_type)
+        if domain:
+            clauses.append("domain = ?")
+            params.append(domain)
+        clauses.append("superseded_by IS NULL")
+        where = " AND ".join(clauses)
+        sql = f"""SELECT * FROM episodic_events
+                  WHERE {where}
+                  ORDER BY created_at DESC LIMIT ?"""
+        params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_episodic_event(self, event_id: int) -> bool:
+        """Delete an episodic event. Returns True if found."""
+        cursor = self._conn.execute(
+            "DELETE FROM episodic_events WHERE id = ?", (event_id,),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def supersede_episodic_event(self, old_id: int, new_id: int) -> bool:
+        """Mark an event as superseded by a newer one."""
+        cursor = self._conn.execute(
+            "UPDATE episodic_events SET superseded_by = ? WHERE id = ?",
+            (new_id, old_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Chat: Conversation summary FTS search (Layer 2+3)
+    # ------------------------------------------------------------------
+
+    def search_conversation_summaries(self, query: str, limit: int = 3) -> list[dict]:
+        """Search conversation summaries via FTS5 for cross-conversation recall."""
+        if not query or not query.strip():
+            return []
+        words = re.findall(r"[\w]+", query)
+        if not words:
+            return []
+        fts_query = " ".join(f'"{w}"' for w in words)
+        sql = """
+            SELECT c.id, c.title, c.summary, c.model, c.message_count,
+                   c.created_at, c.updated_at, rank
+            FROM chat_conversations_fts
+            JOIN chat_conversations c ON c.id = chat_conversations_fts.rowid
+            WHERE chat_conversations_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+        """
+        rows = self._conn.execute(sql, (fts_query, limit)).fetchall()
+        results = []
+        for row in rows:
+            d = dict(row)
+            d.pop("rank", None)
+            if d.get("summary") and isinstance(d["summary"], str):
+                try:
+                    d["summary"] = json.loads(d["summary"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            results.append(d)
+        return results
+
+    # ------------------------------------------------------------------
+    # Chat: Stats
+    # ------------------------------------------------------------------
+
+    def get_chat_stats(self) -> dict:
+        """Get chat statistics."""
+        conv_count = self._conn.execute(
+            "SELECT COUNT(*) FROM chat_conversations"
+        ).fetchone()[0]
+        msg_count = self._conn.execute(
+            "SELECT COUNT(*) FROM chat_messages"
+        ).fetchone()[0]
+        cost_row = self._conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0), COALESCE(SUM(input_tokens), 0), "
+            "COALESCE(SUM(output_tokens), 0) FROM chat_messages"
+        ).fetchone()
+        event_count = self._conn.execute(
+            "SELECT COUNT(*) FROM episodic_events WHERE superseded_by IS NULL"
+        ).fetchone()[0]
+        return {
+            "conversations": conv_count,
+            "messages": msg_count,
+            "total_cost": round(cost_row[0], 6),
+            "total_input_tokens": cost_row[1],
+            "total_output_tokens": cost_row[2],
+            "active_events": event_count,
+        }
+
+    # ------------------------------------------------------------------
+    # Existing: import_markdown_dir
+    # ------------------------------------------------------------------
 
     def import_markdown_dir(self, output_dir: str | Path) -> int:
         """Rebuild database from existing output/*.md files.

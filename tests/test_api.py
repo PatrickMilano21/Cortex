@@ -232,13 +232,12 @@ class TestProfile:
 # ===========================================================================
 
 class TestProcess:
-    @patch("api.app.append_to_digest_log")
     @patch("api.app.score_relevance")
     @patch("api.app.summarize_content")
     @patch("api.app.process_item")
     @patch("api.app.collect_from_url")
     def test_process_url(self, mock_collect, mock_process, mock_summarize,
-                         mock_score, mock_log, client, test_db, tmp_path):
+                         mock_score, client, test_db, tmp_path):
         mock_collect.return_value = [{"url": "https://example.com/new", "raw": "https://example.com/new", "source": "api"}]
         mock_process.return_value = {
             "url": "https://example.com/new", "raw": "https://example.com/new",
@@ -264,12 +263,11 @@ class TestProcess:
 
         app.state.profile_manager = None
 
-    @patch("api.app.append_to_digest_log")
     @patch("api.app.summarize_content")
     @patch("api.app.process_item")
     @patch("api.app.collect_from_text")
     def test_process_text(self, mock_collect, mock_process, mock_summarize,
-                          mock_log, client, test_db):
+                          client, test_db):
         mock_collect.return_value = [{"raw": "Some text content", "url": None, "source": "api"}]
         mock_process.return_value = {
             "raw": "Some text content", "url": None,
@@ -309,12 +307,11 @@ class TestProcess:
         assert resp.status_code == 422
         assert "cost guardrails" in resp.json()["detail"]
 
-    @patch("api.app.append_to_digest_log")
     @patch("api.app.summarize_content")
     @patch("api.app.process_item")
     @patch("api.app.collect_from_url")
     def test_process_without_profile(self, mock_collect, mock_process,
-                                     mock_summarize, mock_log, client, test_db):
+                                     mock_summarize, client, test_db):
         mock_collect.return_value = [{"url": "https://example.com/noprof", "raw": "url", "source": "api"}]
         mock_process.return_value = {
             "url": "https://example.com/noprof", "type": "link",

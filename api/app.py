@@ -16,10 +16,10 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from config import DB_PATH, OUTPUT_DIR, PROFILE_JSON, SESSION_BUDGET_USD, DIGEST_LOG, ERROR_LOG
+from config import DB_PATH, PROFILE_JSON, SESSION_BUDGET_USD
 from data.database import DigestDatabase
 from ingest.input_scanner import collect_from_url, collect_from_text
-from main import process_item, generate_markdown, append_to_digest_log, append_to_error_log, slugify, validate_extraction
+from main import process_item, slugify, validate_extraction
 from summarize.summarizer import summarize_content
 from summarize.cost_tracker import CostTracker
 from profile.relevance_scorer import score_relevance
@@ -147,7 +147,16 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Conversation-Id"],
 )
+
+# Mount Agent 2 router
+from api.agent_api import router as agent_router
+app.include_router(agent_router)
+
+# Mount Chat router
+from api.chat_api import router as chat_router
+app.include_router(chat_router)
 
 
 # ---------------------------------------------------------------------------
@@ -389,16 +398,11 @@ def process(request: Request, body: ProcessRequest):
             except Exception:
                 novelty_result = None
 
-        # Generate markdown file
+        # Generate filename for DB reference
         title = summary["title"] or "Untitled"
         slug = slugify(title)
         date = datetime.now().strftime("%Y-%m-%d")
         filename = f"{date}_{slug}.md"
-
-        md_content = generate_markdown(item, summary, relevance=relevance,
-                                       connections=connections, novelty=novelty_result)
-        output_path = OUTPUT_DIR / filename
-        output_path.write_text(md_content, encoding="utf-8")
 
         # Compute per-item cost
         item_cost = sum(e["cost"] for e in cost_tracker.items[pre_cost_count:])
@@ -435,10 +439,6 @@ def process(request: Request, body: ProcessRequest):
         if novelty_result and novelty_result.get("new_topics"):
             update_topic_suggestions(novelty_result["new_topics"], row_id, db)
 
-        # Append to digest log
-        append_to_digest_log(item, summary, relevance, connections, item_cost, DIGEST_LOG,
-                             novelty=novelty_result)
-
         return ProcessResponse(
             id=row_id,
             title=summary.get("title", ""),
@@ -452,7 +452,6 @@ def process(request: Request, body: ProcessRequest):
     except HTTPException:
         raise
     except Exception as e:
-        append_to_error_log(item, e, ERROR_LOG)
         raise HTTPException(status_code=500, detail=str(e))
 
 

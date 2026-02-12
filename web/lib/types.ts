@@ -125,3 +125,158 @@ export interface SuggestionsResponse {
   count: number;
   suggestions: TopicSuggestion[];
 }
+
+// ---------------------------------------------------------------------------
+// Agent 2 Types
+// ---------------------------------------------------------------------------
+
+export interface AgentSuggestion {
+  id: number;
+  digest_item_id: number;
+  suggestion_type: string;
+  domain: string;
+  title: string;
+  description: string;
+  proposed_content: string;
+  target_path: string;
+  evidence: string;
+  confidence: string;
+  status: string;
+  user_reason: string | null;
+  user_instructions: string;
+  created_at: string | null;
+  decided_at: string | null;
+  executed_at: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  source_title: string;
+}
+
+export interface AgentSuggestionListResponse {
+  count: number;
+  suggestions: AgentSuggestion[];
+}
+
+// ---------------------------------------------------------------------------
+// Chat Types
+// ---------------------------------------------------------------------------
+
+export interface ChatMessage {
+  id: number;
+  conversation_id: number;
+  role: "user" | "assistant";
+  content: string;
+  sources_used: ChatSource[];
+  model_used: string;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  created_at: string;
+}
+
+export interface ChatSource {
+  index: number;
+  type: "digest" | "profile" | "conversation";
+  id: number | string;
+  title: string;
+  snippet: string;
+  score: number;
+}
+
+export interface Conversation {
+  id: number;
+  title: string;
+  model: string;
+  metadata: Record<string, unknown>;
+  summary: ConversationSummary | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationSummary {
+  topics_discussed: string[];
+  key_outcomes: string[];
+  follow_up_needed: string[];
+  summary_text: string;
+}
+
+export interface ConversationListResponse {
+  count: number;
+  conversations: Conversation[];
+}
+
+export interface MessageListResponse {
+  count: number;
+  messages: ChatMessage[];
+}
+
+export interface ChatRequest {
+  conversation_id?: number | null;
+  message: string;
+  model?: string;
+}
+
+export interface ChatSSEEvent {
+  type: "sources" | "text" | "done" | "error";
+  sources?: ChatSource[];
+  content?: string;
+  message?: ChatMessage;
+  error?: string;
+}
+
+export interface ChatStatsResponse {
+  conversations: number;
+  messages: number;
+  total_cost: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  active_events: number;
+}
+
+export interface EpisodicEvent {
+  id: number;
+  type: string;
+  topic: string;
+  domain: string;
+  outcome: string;
+  context: string;
+  confidence: number;
+  source_type: string;
+  source_id: number;
+  superseded_by: number | null;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Agent 2 Types
+// ---------------------------------------------------------------------------
+
+export interface AgentSuggestRequest {
+  item_id: number;
+  instructions?: string;
+}
+
+export interface AgentSuggestResponse {
+  status: string;
+  suggestion: AgentSuggestion | null;
+  skip_reason: string | null;
+  existing: boolean;
+}
+
+export interface AgentApproveResponse {
+  status: string;
+  id: number;
+}
+
+export interface AgentExecuteResponse {
+  status: string;
+  staging_path: string;
+  action: string;
+}
+
+export interface AgentRejectResponse {
+  status: string;
+  id: number;
+}

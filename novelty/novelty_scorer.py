@@ -151,7 +151,14 @@ Score this content's novelty on a scale of 1-10:
 Respond in exactly this format:
 Novelty: [number 1-10]
 New Topics: [comma-separated list of genuinely new topics, or "none"]
-Why It Matters: [1-2 sentences explaining what's new and why the user should care]"""
+Why It Matters: [1-2 sentences explaining what's new and why the user should care]
+
+RULES FOR New Topics:
+- Only suggest topics if the novelty score is 5 or higher. For scores 1-4, ALWAYS respond with "none".
+- Topics must be broad, durable interest areas the user might follow for months (e.g., "Robotics", "Edge Computing", "Biotech", "Rust Programming").
+- Do NOT suggest sub-topics of things the user already tracks. If the user tracks AI agents, don't suggest "Agent Memory Systems" — that's already covered.
+- Do NOT suggest generic/obvious topics like "GitHub", "Open Source", or "Software Development".
+- Maximum 2 topics per item. Only suggest topics that are genuinely worth adding to the user's radar."""
 
 
 # ---------------------------------------------------------------------------

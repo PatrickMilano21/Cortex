@@ -21,8 +21,8 @@ COST_PER_M_INPUT_TOKENS = 3.00
 COST_PER_M_OUTPUT_TOKENS = 15.00
 
 # Pricing per million tokens (Claude Haiku 4.5) - used for relevance scoring
-HAIKU_COST_PER_M_INPUT = 0.80
-HAIKU_COST_PER_M_OUTPUT = 4.00
+HAIKU_COST_PER_M_INPUT = 1.00
+HAIKU_COST_PER_M_OUTPUT = 5.00
 
 # Session budget: stop processing if total cost exceeds this (in USD)
 SESSION_BUDGET_USD = float(os.getenv("SESSION_BUDGET_USD", "1.00"))
@@ -70,3 +70,8 @@ DB_PATH = PROJECT_DIR / "data" / "digest.db"
 # --- Input System ---
 INPUT_DIR = PROJECT_DIR / "input"
 INPUT_PROCESSED_DIR = INPUT_DIR / "processed"
+
+# --- Chat System ---
+CHAT_SUMMARY_THRESHOLD = 4
+CHAT_DEFAULT_MODEL = "haiku"
+CHAT_PROCEDURAL_PATH = PROJECT_DIR / "chat" / "procedural.json"

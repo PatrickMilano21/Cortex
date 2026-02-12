@@ -8,7 +8,7 @@ import { mutate } from "swr";
 import { postJSON } from "@/lib/api";
 
 export function EmergingTopics() {
-  const { data, isLoading } = useSuggestions("suggested");
+  const { data, isLoading } = useSuggestions();
   const { trigger: accept, isMutating: isAccepting } = useAcceptSuggestion();
 
   const handleAccept = async (topic: string) => {
