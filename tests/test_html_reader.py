@@ -125,3 +125,12 @@ class TestHtmlReader:
         f.write_text('<a href="https://example.com">Link</a>\n', encoding="utf-8")
         items = read_html_bookmarks(f)
         assert len(items) == 1
+
+    def test_cleans_tracking_params(self, tmp_path):
+        f = tmp_path / "bookmarks.html"
+        f.write_text(
+            '<a href="https://x.com/status/1?s=20">Link</a>',
+            encoding="utf-8",
+        )
+        items = read_html_bookmarks(f)
+        assert items[0]["url"] == "https://x.com/status/1"

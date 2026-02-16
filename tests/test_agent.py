@@ -350,7 +350,7 @@ class TestSuggester:
         mock_response.usage.output_tokens = 200
         return mock_response
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_success(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -367,7 +367,7 @@ class TestSuggester:
         assert result["digest_item_id"] == item["id"]
         assert "proposed_content" in result
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_skip(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -378,7 +378,7 @@ class TestSuggester:
         result = generate_suggestion(item, db_with_items)
         assert result is None
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_malformed_json(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -389,7 +389,7 @@ class TestSuggester:
         result = generate_suggestion(item, db_with_items)
         assert result is None
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_missing_fields(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         incomplete = json.dumps({"suggestion_type": "update_doc"})  # missing required fields
@@ -407,7 +407,7 @@ class TestSuggester:
         result = generate_suggestion(item, db_with_items)
         assert result is None
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_budget_exceeded(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         cost_tracker = MagicMock()
@@ -418,7 +418,7 @@ class TestSuggester:
         assert result is None
         mock_anthropic.assert_not_called()
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_tracks_cost(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -436,7 +436,7 @@ class TestSuggester:
         assert result["cost_usd"] == 0.002
         cost_tracker.record.assert_called_once()
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_batch_generates_and_saves(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestions_batch
         mock_client = MagicMock()
@@ -453,7 +453,7 @@ class TestSuggester:
         db_suggestions = db_with_items.list_suggestions()
         assert len(db_suggestions) == 3
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_api_error_returns_none(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -464,7 +464,7 @@ class TestSuggester:
         result = generate_suggestion(item, db_with_items)
         assert result is None
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_with_user_instructions(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -485,7 +485,7 @@ class TestSuggester:
         prompt_text = call_args.kwargs["messages"][0]["content"]
         assert "Focus on the trading implications only" in prompt_text
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_generate_suggestion_without_instructions_shows_none(self, mock_anthropic, db_with_items):
         from agent.suggester import generate_suggestion
         mock_client = MagicMock()
@@ -618,6 +618,47 @@ class TestExecutor:
         result = execute_suggestion(suggestion, db_with_items)
         assert result["status"] == "executed"
         assert (tmp_path / "learning" / "ai" / "agents" / "new-topic.md").exists()
+
+    def test_execute_rejects_path_traversal(self, db_with_items, tmp_path):
+        """Path traversal via '../' must be rejected."""
+        from agent.executor import execute_suggestion
+        import agent.executor as executor_module
+        executor_module.STAGING_ROOT = tmp_path
+
+        row_id = db_with_items.save_suggestion({
+            "digest_item_id": 1, "suggestion_type": "create_note",
+            "domain": "engineering", "title": "Malicious path",
+            "description": "Test", "evidence": "Test",
+            "proposed_content": "pwned",
+            "target_path": "../../etc/pwned.txt",
+            "confidence": "high",
+        })
+        suggestion = db_with_items.get_suggestion(row_id)
+
+        result = execute_suggestion(suggestion, db_with_items)
+        assert result["status"] == "failed"
+        assert "escapes staging folder" in result["error"]
+        # Verify no file was written outside staging
+        assert not (tmp_path.parent.parent / "etc" / "pwned.txt").exists()
+
+    def test_execute_rejects_absolute_path(self, db_with_items, tmp_path):
+        """Absolute paths that resolve outside staging must fail."""
+        from agent.executor import execute_suggestion
+        import agent.executor as executor_module
+        executor_module.STAGING_ROOT = tmp_path
+
+        row_id = db_with_items.save_suggestion({
+            "digest_item_id": 1, "suggestion_type": "create_note",
+            "domain": "engineering", "title": "Absolute path",
+            "description": "Test", "evidence": "Test",
+            "proposed_content": "pwned",
+            "target_path": "/tmp/pwned.txt",
+            "confidence": "high",
+        })
+        suggestion = db_with_items.get_suggestion(row_id)
+
+        result = execute_suggestion(suggestion, db_with_items)
+        assert result["status"] == "failed"
 
 
 # ---------------------------------------------------------------------------
@@ -806,3 +847,376 @@ class TestMemoryContext:
         results = db_with_items.search_outcomes(suggestion_type="update_thesis")
         assert len(results) == 1
         assert results[0]["outcome"] == "rejected"
+
+
+# ---------------------------------------------------------------------------
+# Curated Insights — DB Tests
+# ---------------------------------------------------------------------------
+
+class TestCuratedInsightsDB:
+    def test_table_exists(self, db):
+        tables = db._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        ).fetchall()
+        table_names = [t[0] for t in tables]
+        assert "agent_curated_insights" in table_names
+
+    def test_save_and_get_round_trip(self, db):
+        insights = [
+            {"category": "preference", "text": "User prefers trading updates",
+             "confidence": "high", "supporting_evidence": "9/10 accepted"},
+            {"category": "avoidance", "text": "Avoid career suggestions",
+             "confidence": "medium", "supporting_evidence": "2/8 accepted"},
+        ]
+        db.save_curated_insights(
+            insights=insights, outcome_count=20, patterns_hash="abc123",
+            cost_usd=0.005, input_tokens=1500, output_tokens=400,
+        )
+        result = db.get_curated_insights()
+        assert result is not None
+        assert len(result["insights"]) == 2
+        assert result["insights"][0]["text"] == "User prefers trading updates"
+        assert result["outcome_count_at_generation"] == 20
+        assert result["patterns_hash"] == "abc123"
+        assert result["generation_cost_usd"] == 0.005
+        assert result["input_tokens"] == 1500
+        assert result["output_tokens"] == 400
+        assert result["generated_at"] is not None
+
+    def test_upsert_overwrites(self, db):
+        db.save_curated_insights(
+            insights=[{"category": "preference", "text": "First", "confidence": "low", "supporting_evidence": ""}],
+            outcome_count=10, patterns_hash="aaa",
+        )
+        db.save_curated_insights(
+            insights=[{"category": "avoidance", "text": "Second", "confidence": "high", "supporting_evidence": ""}],
+            outcome_count=20, patterns_hash="bbb",
+        )
+        result = db.get_curated_insights()
+        assert len(result["insights"]) == 1
+        assert result["insights"][0]["text"] == "Second"
+        assert result["outcome_count_at_generation"] == 20
+
+    def test_generation_state_query(self, db):
+        db.save_curated_insights(
+            insights=[], outcome_count=15, patterns_hash="xyz789",
+        )
+        state = db.get_insights_generation_state()
+        assert state is not None
+        assert state["outcome_count_at_generation"] == 15
+        assert state["patterns_hash"] == "xyz789"
+
+    def test_empty_returns_none(self, db):
+        assert db.get_curated_insights() is None
+        assert db.get_insights_generation_state() is None
+
+
+# ---------------------------------------------------------------------------
+# Curated Insights — Memory Tests
+# ---------------------------------------------------------------------------
+
+class TestCuratedInsights:
+    def test_hash_deterministic(self):
+        from agent.memory import _compute_patterns_hash
+        p = {"prefers_additions": True, "avoid_career": True}
+        h1 = _compute_patterns_hash(p)
+        h2 = _compute_patterns_hash(p)
+        assert h1 == h2
+        assert len(h1) == 16
+
+    def test_hash_different_input_different_hash(self):
+        from agent.memory import _compute_patterns_hash
+        h1 = _compute_patterns_hash({"a": True})
+        h2 = _compute_patterns_hash({"b": True})
+        assert h1 != h2
+
+    def test_should_regenerate_below_threshold_false(self, db):
+        from agent.memory import _should_regenerate_insights
+        # No insights + only 5 outcomes → False
+        assert _should_regenerate_insights(db, 5, {}) is False
+
+    def test_should_regenerate_at_threshold_true(self, db):
+        from agent.memory import _should_regenerate_insights
+        # No insights + 10 outcomes → True
+        assert _should_regenerate_insights(db, 10, {}) is True
+
+    def test_should_regenerate_count_threshold_true(self, db):
+        from agent.memory import _should_regenerate_insights, _compute_patterns_hash
+        # Insights exist at count 10, now at 20 → True
+        patterns = {"a": True}
+        db.save_curated_insights(
+            insights=[], outcome_count=10,
+            patterns_hash=_compute_patterns_hash(patterns),
+        )
+        assert _should_regenerate_insights(db, 20, patterns) is True
+
+    def test_should_regenerate_patterns_changed_true(self, db):
+        from agent.memory import _should_regenerate_insights, _compute_patterns_hash
+        old_patterns = {"a": True}
+        db.save_curated_insights(
+            insights=[], outcome_count=10,
+            patterns_hash=_compute_patterns_hash(old_patterns),
+        )
+        new_patterns = {"a": True, "b": True}  # changed
+        assert _should_regenerate_insights(db, 12, new_patterns) is True
+
+    def test_should_regenerate_neither_false(self, db):
+        from agent.memory import _should_regenerate_insights, _compute_patterns_hash
+        patterns = {"a": True}
+        db.save_curated_insights(
+            insights=[], outcome_count=10,
+            patterns_hash=_compute_patterns_hash(patterns),
+        )
+        # Only 3 new outcomes, same patterns → False
+        assert _should_regenerate_insights(db, 13, patterns) is False
+
+    MOCK_INSIGHTS_RESPONSE = json.dumps([
+        {"category": "preference", "text": "User prefers trading thesis updates",
+         "confidence": "high", "supporting_evidence": "9/10 accepted"},
+        {"category": "avoidance", "text": "Avoid career domain suggestions",
+         "confidence": "medium", "supporting_evidence": "2/8 accepted"},
+    ])
+
+    def _mock_haiku(self, response_text):
+        mock_response = MagicMock()
+        mock_response.content = [MagicMock(text=response_text)]
+        mock_response.usage.input_tokens = 2000
+        mock_response.usage.output_tokens = 500
+        return mock_response
+
+    @patch("agent.memory._get_client")
+    @patch("agent.memory._export_insights_markdown")
+    def test_generate_success(self, mock_export, mock_anthropic, db_with_items):
+        from agent.memory import generate_curated_insights
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = self._mock_haiku(self.MOCK_INSIGHTS_RESPONSE)
+        mock_anthropic.return_value = mock_client
+
+        # Need a preference profile
+        db_with_items.update_preference_profile(
+            acceptance_stats={"update_thesis": {"accepted": 9, "rejected": 1, "rate": 0.9}},
+            domain_stats={"trading": {"accepted": 8, "rejected": 2, "rate": 0.8}},
+            patterns={"strong_preference_trading": True},
+            total_outcomes=12,
+        )
+
+        result = generate_curated_insights(db_with_items)
+        assert result is not None
+        assert len(result) == 2
+        assert result[0]["category"] == "preference"
+
+        # Verify saved to DB
+        curated = db_with_items.get_curated_insights()
+        assert curated is not None
+        assert len(curated["insights"]) == 2
+
+        # Verify markdown export was called
+        mock_export.assert_called_once()
+
+    @patch("agent.memory._get_client")
+    def test_generate_no_profile_returns_none(self, mock_anthropic, db):
+        from agent.memory import generate_curated_insights
+        result = generate_curated_insights(db)
+        assert result is None
+        mock_anthropic.assert_not_called()
+
+    @patch("agent.memory._get_client")
+    def test_generate_haiku_error_returns_none(self, mock_anthropic, db_with_items):
+        from agent.memory import generate_curated_insights
+        mock_client = MagicMock()
+        mock_client.messages.create.side_effect = Exception("API timeout")
+        mock_anthropic.return_value = mock_client
+
+        db_with_items.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+
+        result = generate_curated_insights(db_with_items)
+        assert result is None
+
+    @patch("agent.memory._get_client")
+    def test_generate_bad_json_returns_none(self, mock_anthropic, db_with_items):
+        from agent.memory import generate_curated_insights
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = self._mock_haiku("not json at all")
+        mock_anthropic.return_value = mock_client
+
+        db_with_items.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+
+        result = generate_curated_insights(db_with_items)
+        assert result is None
+
+    @patch("agent.memory._get_client")
+    def test_generate_budget_exhausted_returns_none(self, mock_anthropic, db_with_items):
+        from agent.memory import generate_curated_insights
+        db_with_items.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+
+        cost_tracker = MagicMock()
+        cost_tracker.budget_remaining.return_value = 0.0001  # below threshold
+
+        result = generate_curated_insights(db_with_items, cost_tracker=cost_tracker)
+        assert result is None
+        mock_anthropic.assert_not_called()
+
+    def test_export_markdown_creates_file(self, tmp_path, monkeypatch):
+        from agent.memory import _export_insights_markdown
+        import agent.memory as mem_module
+        monkeypatch.setattr(mem_module, "STAGING_ROOT", tmp_path)
+
+        insights = [
+            {"category": "preference", "text": "Prefers trading updates",
+             "confidence": "high", "supporting_evidence": "9/10 accepted"},
+            {"category": "avoidance", "text": "Avoid career domain",
+             "confidence": "medium", "supporting_evidence": "2/8 accepted"},
+        ]
+        _export_insights_markdown(insights, 20)
+
+        output = tmp_path / "learned-patterns.md"
+        assert output.exists()
+        content = output.read_text(encoding="utf-8")
+        assert "# Agent 2: Learned Patterns" in content
+        assert "20 decisions" in content
+        assert "Prefers trading updates" in content
+        assert "**[HIGH]**" in content
+        assert "## Preferences" in content
+        assert "## Avoidances" in content
+
+    def test_export_markdown_overwrites(self, tmp_path, monkeypatch):
+        from agent.memory import _export_insights_markdown
+        import agent.memory as mem_module
+        monkeypatch.setattr(mem_module, "STAGING_ROOT", tmp_path)
+
+        _export_insights_markdown(
+            [{"category": "preference", "text": "First run",
+              "confidence": "low", "supporting_evidence": ""}], 5,
+        )
+        _export_insights_markdown(
+            [{"category": "preference", "text": "Second run",
+              "confidence": "high", "supporting_evidence": ""}], 15,
+        )
+
+        output = tmp_path / "learned-patterns.md"
+        content = output.read_text(encoding="utf-8")
+        assert "Second run" in content
+        assert "First run" not in content
+
+
+# ---------------------------------------------------------------------------
+# Curated Insights — Integration Tests
+# ---------------------------------------------------------------------------
+
+class TestCuratedInsightsIntegration:
+    @patch("agent.memory._get_client")
+    @patch("agent.memory._export_insights_markdown")
+    def test_10_outcomes_triggers_generation(self, mock_export, mock_anthropic, db_with_items):
+        """Recording the 10th outcome should trigger Layer 3 generation."""
+        _ensure_suggestion_stubs(db_with_items)
+        from agent.memory import record_outcome
+
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.content = [MagicMock(text=json.dumps([
+            {"category": "preference", "text": "Auto-generated insight",
+             "confidence": "low", "supporting_evidence": "10 outcomes"}
+        ]))]
+        mock_response.usage.input_tokens = 1500
+        mock_response.usage.output_tokens = 300
+        mock_client.messages.create.return_value = mock_response
+        mock_anthropic.return_value = mock_client
+
+        for i in range(10):
+            record_outcome(
+                {"id": i + 1, "suggestion_type": "update_doc",
+                 "domain": "engineering", "confidence": "high"},
+                "approved", None, db_with_items,
+            )
+
+        # Haiku should have been called for insight generation
+        assert mock_client.messages.create.called
+        curated = db_with_items.get_curated_insights()
+        assert curated is not None
+
+    def test_5_outcomes_does_not_trigger(self, db_with_items):
+        """5 outcomes should NOT trigger Layer 3 generation."""
+        _ensure_suggestion_stubs(db_with_items)
+        from agent.memory import record_outcome
+
+        for i in range(5):
+            record_outcome(
+                {"id": i + 1, "suggestion_type": "update_doc",
+                 "domain": "engineering", "confidence": "high"},
+                "approved", None, db_with_items,
+            )
+
+        curated = db_with_items.get_curated_insights()
+        assert curated is None
+
+    @patch("agent.memory._get_client")
+    def test_haiku_failure_doesnt_break_layer2(self, mock_anthropic, db_with_items):
+        """If Layer 3 Haiku call fails, Layer 2 should still be updated."""
+        _ensure_suggestion_stubs(db_with_items)
+        from agent.memory import record_outcome
+
+        mock_client = MagicMock()
+        mock_client.messages.create.side_effect = Exception("API error")
+        mock_anthropic.return_value = mock_client
+
+        for i in range(10):
+            record_outcome(
+                {"id": i + 1, "suggestion_type": "update_doc",
+                 "domain": "engineering", "confidence": "high"},
+                "approved", None, db_with_items,
+            )
+
+        # Layer 2 should still be updated
+        profile = db_with_items.get_preference_profile()
+        assert profile is not None
+        assert profile["total_outcomes"] == 10
+
+        # Layer 3 should NOT exist (Haiku failed)
+        curated = db_with_items.get_curated_insights()
+        assert curated is None
+
+
+# ---------------------------------------------------------------------------
+# Curated Insights — Memory Context Tests
+# ---------------------------------------------------------------------------
+
+class TestCuratedInsightsContext:
+    def test_context_includes_curated_insights(self, db):
+        from agent.memory import get_memory_context_for_prompt
+        # Set up profile + curated insights
+        db.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+        db.save_curated_insights(
+            insights=[
+                {"category": "preference", "text": "User prefers specific trading updates",
+                 "confidence": "high", "supporting_evidence": "test"},
+            ],
+            outcome_count=6, patterns_hash="abc",
+        )
+
+        ctx = get_memory_context_for_prompt(db)
+        assert "CURATED INSIGHTS" in ctx
+        assert "[HIGH]" in ctx
+        assert "User prefers specific trading updates" in ctx
+
+    def test_context_works_without_insights(self, db):
+        from agent.memory import get_memory_context_for_prompt
+        db.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+
+        ctx = get_memory_context_for_prompt(db)
+        assert "CURATED INSIGHTS" not in ctx
+        assert "update_doc" in ctx  # aggregate stats still present

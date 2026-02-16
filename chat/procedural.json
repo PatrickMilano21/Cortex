@@ -30,6 +30,7 @@
     "n_digest": 5,
     "n_profile": 5,
     "n_conversations": 3,
+    "n_episodic": 3,
     "conversation_window": 20
   }
 }

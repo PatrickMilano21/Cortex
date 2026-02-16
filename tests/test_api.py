@@ -15,9 +15,12 @@ from data.database import DigestDatabase
 @pytest.fixture
 def test_db(tmp_path):
     """Create a temporary DigestDatabase and attach it to app.state."""
+    from summarize.cost_tracker import CostTracker
+    from config import SESSION_BUDGET_USD
     db = DigestDatabase(tmp_path / "test.db")
     app.state.db = db
     app.state.profile_manager = None
+    app.state.cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
     yield db
     db.close()
 
@@ -399,3 +402,25 @@ class TestNoveltyFields:
         data = resp.json()
         assert data["novelty_score"] == 9
         assert data["new_topics"] == ["quantum", "post-quantum crypto"]
+
+
+class TestDomainMetrics:
+    def test_domain_metrics_with_data(self, client, test_db):
+        _insert_sample(test_db, url="https://example.com/1",
+                       relevance_domains=["engineering", "trading"])
+        _insert_sample(test_db, url="https://example.com/2",
+                       relevance_domains=["engineering"], relevance_score=7)
+        resp = client.get("/api/brain/domain-metrics")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "domains" in data
+        domains = {d["domain"]: d for d in data["domains"]}
+        assert "engineering" in domains
+        assert domains["engineering"]["item_count"] == 2
+        assert "trading" in domains
+        assert domains["trading"]["item_count"] == 1
+
+    def test_domain_metrics_empty(self, client, test_db):
+        resp = client.get("/api/brain/domain-metrics")
+        assert resp.status_code == 200
+        assert resp.json()["domains"] == []

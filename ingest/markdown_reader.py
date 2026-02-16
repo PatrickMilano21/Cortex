@@ -1,6 +1,7 @@
 """Extract URLs from markdown files."""
 import re
 from pathlib import Path
+from ingest.url_utils import clean_url
 
 
 def read_markdown_file(filepath: Path) -> list[dict]:
@@ -25,7 +26,7 @@ def read_markdown_file(filepath: Path) -> list[dict]:
     # Also remove matched markdown links from text so second pass doesn't re-scan them
     stripped_text = text
     for match in md_link_pattern.finditer(text):
-        url = match.group(2).strip()
+        url = clean_url(match.group(2).strip())
         if url not in seen_urls:
             items.append({
                 "source": str(filepath.name),
@@ -43,7 +44,7 @@ def read_markdown_file(filepath: Path) -> list[dict]:
         for match in url_pattern.finditer(line):
             url = match.group(0)
             # Clean trailing punctuation that isn't part of the URL
-            url = url.rstrip(".,;:!?)\"'>")
+            url = clean_url(url.rstrip(".,;:!?)\"'>"))
             if url not in seen_urls:
                 items.append({
                     "source": str(filepath.name),

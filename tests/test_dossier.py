@@ -120,7 +120,7 @@ class TestParseConnections:
 
 class TestAnalyzeConnections:
 
-    @patch("dossier.dossier_generator.anthropic.Anthropic")
+    @patch("dossier.dossier_generator._get_client")
     def test_mock_haiku_call(self, mock_anthropic_cls, sample_summary, sample_relevance, haiku_response_text):
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
@@ -140,7 +140,7 @@ class TestAnalyzeConnections:
         assert result["trend_signal"] != ""
         mock_client.messages.create.assert_called_once()
 
-    @patch("dossier.dossier_generator.anthropic.Anthropic")
+    @patch("dossier.dossier_generator._get_client")
     def test_low_score_still_calls_api(self, mock_anthropic_cls, sample_summary, sample_relevance_low, haiku_response_text):
         """Low relevance score should NOT skip — user already curated the content."""
         mock_client = MagicMock()
@@ -158,7 +158,7 @@ class TestAnalyzeConnections:
         result = analyze_connections(sample_summary, sample_relevance_low, pm)
         mock_client.messages.create.assert_called_once()
 
-    @patch("dossier.dossier_generator.anthropic.Anthropic")
+    @patch("dossier.dossier_generator._get_client")
     def test_none_relevance_still_calls_api(self, mock_anthropic_cls, sample_summary, haiku_response_text):
         """None relevance (no profile scoring) should still analyze connections."""
         mock_client = MagicMock()
@@ -176,7 +176,7 @@ class TestAnalyzeConnections:
         result = analyze_connections(sample_summary, None, pm)
         assert mock_client.messages.create.called
 
-    @patch("dossier.dossier_generator.anthropic.Anthropic")
+    @patch("dossier.dossier_generator._get_client")
     def test_cost_tracking(self, mock_anthropic_cls, sample_summary, sample_relevance, haiku_response_text):
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
@@ -192,11 +192,12 @@ class TestAnalyzeConnections:
 
         cost_tracker = MagicMock()
         cost_tracker.record.return_value = 0.002
+        cost_tracker.budget_remaining.return_value = 0.50
 
         analyze_connections(sample_summary, sample_relevance, pm, cost_tracker)
         cost_tracker.record.assert_called_once()
 
-    @patch("dossier.dossier_generator.anthropic.Anthropic")
+    @patch("dossier.dossier_generator._get_client")
     def test_api_error_fallback(self, mock_anthropic_cls, sample_summary, sample_relevance):
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client

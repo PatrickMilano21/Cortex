@@ -5,16 +5,17 @@ Analyzes how content connects to the user's active projects and trends.
 Security: follows two-call separation. This module only sees the sanitized
 summary + profile data, never the raw extracted content.
 """
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 from datetime import datetime
 from pathlib import Path
 
 import anthropic
 
-from config import (
-    ANTHROPIC_API_KEY, HAIKU_MODEL,
-    HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT,
-)
+from chat._client import get_client as _get_client
+from config import CLAUDE_MODEL
 from profile.profile_manager import ProfileManager
 from summarize.cost_tracker import CostTracker
 
@@ -23,10 +24,7 @@ from summarize.cost_tracker import CostTracker
 # Haiku prompt for connection analysis
 # ---------------------------------------------------------------------------
 
-CONNECTION_PROMPT = """You are a strategic advisor analyzing content for a specific person. Given their profile, active projects, and a content summary, identify:
-
-1. Which active projects this content helps, with a concrete suggestion for each (not vague)
-2. Any new trend or signal worth tracking, even if no current project matches
+CONNECTION_PROMPT = """You are a strategic analyst evaluating whether content is genuinely actionable for a specific person's projects. Your job is to be honest, not helpful — forced connections waste the user's time.
 
 USER PROFILE:
 {profile}
@@ -41,21 +39,33 @@ Tags: {tags}
 Relevance Score: {score}/10
 Relevance Domains: {domains}
 
-Instructions:
-- Do not force connections. If the content doesn't meaningfully help a project, say so.
-- Project names must match the user's actual active projects.
-- Suggestions should be specific actions, not generic advice.
-- Trend signals should identify emerging patterns, not restate the summary.
+INSTRUCTIONS:
+- Most content helps 0-1 projects. Maximum 2 project connections. If you're tempted to list 3+, you're forcing connections — pick only the 2 strongest or fewer.
+- A real connection means: reading this content should change what the user DOES on the project this week. If it's just "related to the same topic," that's not a connection — skip it.
+- Project names must match the user's actual active projects exactly.
+- If no project is genuinely helped, say "None." This is the RIGHT answer most of the time.
+
+WHAT MAKES A GOOD SUGGESTION:
+- Good: "Add DeepSeek's RL reward-signal approach to your eval harness comparison doc — it's a third paradigm alongside supervised fine-tuning and RLHF that your current framework doesn't cover."
+- Good: "The 22.3 vs 19.8 put/call skew data contradicts your current thesis that skew is compressing — update your vol dashboard assumptions."
+- Bad: "Consider how this research could inform your AI engineering work." (vague, no specific action)
+- Bad: "Integrate these findings into your pipeline." (which findings? which part of the pipeline? why?)
+- Bad: "Track this as a signal for your trading strategy." (what signal? what would you actually change?)
+
+WHAT MAKES A GOOD TREND SIGNAL:
+A trend signal names a specific shift, who's driving it, and why it matters now. Not a restatement of the summary.
+- Good: "Three major labs (DeepSeek, Google, Meta) have now published RL-only reasoning results in 6 months — the field is moving away from supervised demonstrations faster than expected, which matters for how you design eval pipelines."
+- Bad: "AI reasoning capabilities are advancing." (restates the obvious)
+- Bad: "This could have implications for the industry." (says nothing)
 
 Respond in exactly this format:
 
 ## Project Connections
-- ProjectName: one concrete suggestion for how this helps the project
-- AnotherProject: another concrete suggestion
-(or "None" if no meaningful connections)
+- ProjectName: [specific action — what to do, where to do it, and why this content changes it]
+(or "None" if no project is genuinely helped — this is the right answer most of the time)
 
 ## Trend Signal
-One sentence describing an emerging trend or pattern worth watching, or "None" if nothing notable."""
+[What shift is happening, who's driving it, and why it matters to the user now — or "None" if the content doesn't reveal a broader pattern]"""
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +110,10 @@ def _parse_connections(raw: str) -> dict:
             trend = " ".join(l.strip() for l in lines if l.strip()).strip()
             if trend.lower() != "none":
                 result["trend_signal"] = trend
+
+    # Cap project connections at 2 (LLM often over-connects)
+    if len(result["project_connections"]) > 2:
+        result["project_connections"] = result["project_connections"][:2]
 
     return result
 
@@ -159,12 +173,15 @@ def analyze_connections(
         domains=domains or "none",
     )
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    if cost_tracker and cost_tracker.budget_remaining() < 0.001:
+        return empty
+
+    client = _get_client()
 
     try:
         response = client.messages.create(
-            model=HAIKU_MODEL,
-            max_tokens=300,
+            model=CLAUDE_MODEL,
+            max_tokens=800,
             messages=[{"role": "user", "content": prompt}],
         )
         raw = response.content[0].text
@@ -174,13 +191,11 @@ def analyze_connections(
                 response.usage.input_tokens,
                 response.usage.output_tokens,
                 item_label=f"dossier:{summary.get('title', '')[:30]}",
-                input_price=HAIKU_COST_PER_M_INPUT,
-                output_price=HAIKU_COST_PER_M_OUTPUT,
             )
-            print(f"  Dossier: {response.usage.input_tokens:,} in / {response.usage.output_tokens:,} out | Cost: ${item_cost:.4f}")
+            logger.info("Dossier: %s in / %s out | Cost: $%.4f", f"{response.usage.input_tokens:,}", f"{response.usage.output_tokens:,}", item_cost)
 
         return _parse_connections(raw)
 
     except Exception as e:
-        print(f"  Dossier analysis error: {e}")
+        logger.error("Dossier analysis error: %s", e)
         return empty

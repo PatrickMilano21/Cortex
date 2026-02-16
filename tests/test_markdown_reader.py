@@ -107,3 +107,15 @@ class TestMarkdownReader:
         items = read_markdown_file(f)
         assert len(items) == 1
         assert items[0]["url"] == "https://example.com/page?foo=bar&baz=1#section"
+
+    def test_cleans_tracking_params(self, tmp_path):
+        f = tmp_path / "links.md"
+        f.write_text("[Link](https://x.com/status/1?s=20)\n", encoding="utf-8")
+        items = read_markdown_file(f)
+        assert items[0]["url"] == "https://x.com/status/1"
+
+    def test_cleans_tracking_params_raw_url(self, tmp_path):
+        f = tmp_path / "links.md"
+        f.write_text("See https://x.com/status/1?s=20 for info\n", encoding="utf-8")
+        items = read_markdown_file(f)
+        assert items[0]["url"] == "https://x.com/status/1"

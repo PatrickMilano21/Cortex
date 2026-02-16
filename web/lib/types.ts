@@ -32,7 +32,7 @@ export interface DigestItemDetail extends DigestItem {
 
 export interface ProjectConnection {
   project: string;
-  relevance: string;
+  suggestion: string;
 }
 
 export interface SearchResponse {
@@ -177,7 +177,7 @@ export interface ChatMessage {
 
 export interface ChatSource {
   index: number;
-  type: "digest" | "profile" | "conversation";
+  type: "digest" | "profile" | "conversation" | "episodic";
   id: number | string;
   title: string;
   snippet: string;
@@ -279,4 +279,96 @@ export interface AgentExecuteResponse {
 export interface AgentRejectResponse {
   status: string;
   id: number;
+}
+
+// ---------------------------------------------------------------------------
+// Agent 2 Profile & Insights Types
+// ---------------------------------------------------------------------------
+
+export interface AgentProfileResponse {
+  acceptance_stats: Record<string, unknown>;
+  domain_stats: Record<string, unknown>;
+  patterns: Record<string, unknown>;
+  total_outcomes: number;
+}
+
+export interface AgentInsight {
+  category: string;
+  text: string;
+  confidence: string;
+  supporting_evidence: string;
+}
+
+export interface AgentInsightsResponse {
+  insights: AgentInsight[];
+  outcome_count_at_generation: number;
+  patterns_hash: string;
+  generation_cost_usd: number;
+  generated_at: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Episodic Events List Response
+// ---------------------------------------------------------------------------
+
+export interface EpisodicEventListResponse {
+  count: number;
+  events: EpisodicEvent[];
+}
+
+// ---------------------------------------------------------------------------
+// Explorer Types
+// ---------------------------------------------------------------------------
+
+export interface ExplorerNode {
+  id: string;
+  label: string;
+  description: string;
+  node_type: "step" | "decision" | "input" | "output" | "store";
+  details: string;
+  related_files: string[];
+  tags: string[];
+}
+
+export interface ExplorerEdge {
+  source: string;
+  target: string;
+  label: string;
+}
+
+export interface ExplorerRefinement {
+  question: string;
+  scope: string;
+}
+
+export interface ExplorerRefineResponse {
+  refinements: ExplorerRefinement[];
+  cost_usd: number;
+}
+
+export interface ExplorerResponse {
+  title: string;
+  description: string;
+  nodes: ExplorerNode[];
+  edges: ExplorerEdge[];
+  sources_used: ChatSource[];
+  model_used: string;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+// ---------------------------------------------------------------------------
+// Domain Metrics (Brain)
+// ---------------------------------------------------------------------------
+
+export interface DomainMetric {
+  domain: string;
+  item_count: number;
+  avg_score: number;
+  last_item_at: string | null;
+}
+
+export interface DomainMetricsResponse {
+  domains: DomainMetric[];
 }

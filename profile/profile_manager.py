@@ -10,7 +10,10 @@ Fallback: feature hashing for tests/offline via embed_fn parameter.
 """
 import json
 import hashlib
+import logging
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 from typing import Callable
 
 from profile.vector_store import VectorStore
@@ -145,7 +148,7 @@ class ProfileManager:
         importable or if no hash store exists yet.
         """
         if not self.documents_path.exists():
-            print(f"  Documents directory not found: {self.documents_path}")
+            logger.warning("Documents directory not found: %s", self.documents_path)
             return 0
 
         # Try incremental indexing via FileWatcher
@@ -163,7 +166,7 @@ class ProfileManager:
             files_to_index = changes["new"] + changes["modified"]
 
             if not files_to_index and not changes["deleted"]:
-                print("  No document changes detected (incremental scan)")
+                logger.info("No document changes detected (incremental scan)")
                 return 0
 
             if changes["deleted"]:
@@ -176,7 +179,7 @@ class ProfileManager:
                     if existing["ids"]:
                         self.collection.delete(ids=existing["ids"])
                     watcher.remove_hash(key)
-                print(f"  Removed {len(changes['deleted'])} deleted file(s) from index")
+                logger.info("Removed %d deleted file(s) from index", len(changes['deleted']))
 
             total = 0
             for filepath in sorted(files_to_index):
@@ -187,13 +190,13 @@ class ProfileManager:
                 total += n
                 watcher.update_hash(filepath, self.documents_path)
                 status = "new" if filepath in changes["new"] else "modified"
-                print(f"  Indexed {filepath.name}: {n} chunks ({status}, domain: {domain or 'general'})")
+                logger.info("Indexed %s: %d chunks (%s, domain: %s)", filepath.name, n, status, domain or 'general')
             return total
 
         except ImportError:
             pass
         except Exception as e:
-            print(f"  FileWatcher error ({e}), falling back to full re-index")
+            logger.warning("FileWatcher error (%s), falling back to full re-index", e)
 
         # Fallback: full re-index (original behavior)
         total = 0
@@ -212,7 +215,7 @@ class ProfileManager:
 
             n = self.index_document(filepath, domain=domain)
             total += n
-            print(f"  Indexed {filepath.name}: {n} chunks (domain: {domain or 'general'})")
+            logger.info("Indexed %s: %d chunks (domain: %s)", filepath.name, n, domain or 'general')
         return total
 
     def search(self, query: str, n_results: int = 5) -> list[dict]:
@@ -247,10 +250,11 @@ class ProfileManager:
             if "active_projects" in domain:
                 active = [proj for proj in domain["active_projects"] if proj["status"] == "active"]
                 if active:
-                    lines.append("Active projects: " + ", ".join(
-                        f"{proj['name']} ({proj.get('current_phase', '')})"
-                        for proj in active
-                    ))
+                    lines.append("Active projects:")
+                    for proj in active:
+                        desc = proj.get("description", "")
+                        phase = proj.get("current_phase", "")
+                        lines.append(f"- {proj['name']}: {desc} [Phase: {phase}]")
             if "strategies" in domain:
                 lines.append("Strategies: " + ", ".join(domain["strategies"]))
             if "target_roles" in domain:

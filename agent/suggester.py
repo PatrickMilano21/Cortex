@@ -1,9 +1,13 @@
 """Agent 2 Suggester — generate actionable suggestions from digest items."""
 
 import json
-import anthropic
+import logging
+import re
 
-from config import ANTHROPIC_API_KEY, HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
+from chat._client import get_client as _get_client
+
+logger = logging.getLogger(__name__)
+from config import HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
 from data.database import DigestDatabase
 from summarize.cost_tracker import CostTracker
 from agent.memory import get_memory_context_for_prompt
@@ -160,7 +164,7 @@ def generate_suggestion(
     if cost_tracker and cost_tracker.budget_remaining() < 0.002:
         return None
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = _get_client()
 
     try:
         response = client.messages.create(
@@ -169,7 +173,7 @@ def generate_suggestion(
             messages=[{"role": "user", "content": prompt}],
         )
         raw = response.content[0].text
-        print(f"  [AGENT DEBUG] tokens={response.usage.input_tokens}+{response.usage.output_tokens}, raw={raw[:800]}")
+        logger.debug("tokens=%d+%d, raw=%s", response.usage.input_tokens, response.usage.output_tokens, raw[:800])
 
         # Track cost
         input_tokens = response.usage.input_tokens
@@ -185,10 +189,9 @@ def generate_suggestion(
 
         # Parse JSON response — strip markdown fences if Haiku adds them
         text = raw.strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[-1]  # remove opening fence line
-            if text.endswith("```"):
-                text = text[:-3].rstrip()
+        fence_match = re.search(r'```(?:json)?\s*\n?(.*?)```', text, re.DOTALL)
+        if fence_match:
+            text = fence_match.group(1).strip()
         parsed = json.loads(text)
 
         # Skip if Haiku says no action needed
@@ -219,10 +222,10 @@ def generate_suggestion(
         return suggestion
 
     except (json.JSONDecodeError, KeyError) as e:
-        print(f"  Agent suggestion parse error: {e}")
+        logger.warning("Agent suggestion parse error: %s", e)
         return None
     except Exception as e:
-        print(f"  Agent suggestion error: {e}")
+        logger.error("Agent suggestion error: %s", e)
         return None
 
 

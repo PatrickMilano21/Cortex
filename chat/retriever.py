@@ -20,12 +20,14 @@ def retrieve_sources(
     n_digest: int = 5,
     n_profile: int = 5,
     n_conversations: int = 3,
+    n_episodic: int = 3,
 ) -> list[ChatSource]:
-    """Search all three stores and return numbered ChatSource objects.
+    """Search all four stores and return numbered ChatSource objects.
 
     1. Digest items via FTS5
     2. Profile chunks via vector store
     3. Past conversation summaries via FTS5
+    4. Episodic events (long-term memory) via FTS5
     """
     sources: list[ChatSource] = []
     idx = 1
@@ -83,6 +85,22 @@ def retrieve_sources(
         ))
         idx += 1
 
+    # 4. Episodic events (long-term memory)
+    if n_episodic > 0:
+        event_results = db.search_episodic_events(query, limit=n_episodic)
+        for event in event_results:
+            if event.get("confidence", 1.0) < 0.5:
+                continue
+            sources.append(ChatSource(
+                index=idx,
+                type="episodic",
+                id=event["id"],
+                title=f"[{event['type']}] {event['topic']}",
+                snippet=_truncate(event.get("outcome", "") or event.get("context", ""), 200),
+                score=event.get("confidence", 1.0),
+            ))
+            idx += 1
+
     return sources
 
 
@@ -101,6 +119,9 @@ def format_sources_for_prompt(sources: list[ChatSource]) -> str:
             lines.append(f"    {s.snippet}")
         elif s.type == "conversation":
             lines.append(f"[{s.index}] (Past Chat #{s.id}) \"{s.title}\"")
+            lines.append(f"    {s.snippet}")
+        elif s.type == "episodic":
+            lines.append(f"[{s.index}] (Memory: {s.title})")
             lines.append(f"    {s.snippet}")
 
     return "\n".join(lines)

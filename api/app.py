@@ -8,7 +8,10 @@ Run:
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
+
+logger = logging.getLogger(__name__)
 from datetime import datetime
 from pathlib import Path
 
@@ -129,15 +132,18 @@ class SuggestionsResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.db = DigestDatabase(DB_PATH)
+    app.state.chat_db = DigestDatabase(DB_PATH)  # Separate connection for async chat
+    app.state.cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
     app.state.profile_manager = None
     if PROFILE_JSON.exists():
         try:
             from profile.profile_manager import ProfileManager
             app.state.profile_manager = ProfileManager()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("ProfileManager failed to load: %s", e, exc_info=True)
     yield
     app.state.db.close()
+    app.state.chat_db.close()
 
 
 app = FastAPI(title="ImportantDigest", lifespan=lifespan)
@@ -157,6 +163,10 @@ app.include_router(agent_router)
 # Mount Chat router
 from api.chat_api import router as chat_router
 app.include_router(chat_router)
+
+# Mount Explorer router
+from api.explorer_api import router as explorer_router
+app.include_router(explorer_router)
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +320,13 @@ def dismiss_suggestion(request: Request, topic: str):
     return {"status": "dismissed", "topic": topic}
 
 
+@app.get("/api/brain/domain-metrics")
+def domain_metrics(request: Request):
+    db = _db(request)
+    metrics = db.get_domain_metrics()
+    return {"domains": metrics}
+
+
 @app.post("/api/process", response_model=ProcessResponse)
 def process(request: Request, body: ProcessRequest):
     if not body.url and not body.text:
@@ -342,7 +359,7 @@ def process(request: Request, body: ProcessRequest):
             raise HTTPException(status_code=422, detail=f"Quality gate: {fail_reason}")
 
         # Summarize (Call 1 — no profile)
-        cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
+        cost_tracker = request.app.state.cost_tracker
         pre_cost_count = len(cost_tracker.items)
 
         summary = summarize_content(
@@ -367,10 +384,14 @@ def process(request: Request, body: ProcessRequest):
         if pm and summary_usable:
             relevance = score_relevance(summary, pm, cost_tracker)
 
-        # Analyze connections (Call 3 — only with profile)
+        # Gate 3: Skip Calls 3+4 if content is clearly irrelevant (score <= 3)
+        relevance_score = relevance.get("score", 0) if relevance else 0
+        worth_analyzing = summary_usable and relevance_score > 3
+
+        # Analyze connections (Call 3 — only with profile + relevant content)
         from dossier.dossier_generator import analyze_connections
         connections = None
-        if pm and summary_usable:
+        if pm and worth_analyzing:
             connections = analyze_connections(summary, relevance, pm, cost_tracker)
 
         # Score novelty (Call 4 — algorithmic + conditional Haiku)
@@ -380,8 +401,7 @@ def process(request: Request, body: ProcessRequest):
         )
         from profile.vector_store import feature_hash_embed
         novelty_result = None
-        if (summary.get("title") not in ("Extraction Failed", "Summarization Failed", "")
-                and bool(summary.get("summary"))):
+        if worth_analyzing:
             try:
                 alg_novelty = compute_algorithmic_novelty(
                     summary.get("tags", []),

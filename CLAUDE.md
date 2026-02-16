@@ -10,7 +10,7 @@ summaries rather than generic digests.
 - Anthropic Claude API (Sonnet 4.5 for summarization, Haiku 4.5 for relevance + connections + novelty scoring + chat)
 - numpy-based vector store for semantic search (OpenAI text-embedding-3-small, 1536-dim)
 - SQLite with FTS5 for structured search and metadata
-- FastAPI for the REST API layer (10 core + 10 agent + 7 chat endpoints)
+- FastAPI for the REST API layer (10 core + 12 agent + 7 chat endpoints)
 - MCP server (8 tools, stdio transport)
 - Next.js 15 + TypeScript + Tailwind v4 + shadcn/ui (dark theme web dashboard)
 - SWR for client-side data fetching, TanStack Table v8 for data tables
@@ -59,13 +59,13 @@ ImportantDigest/
 │   ├── scanner.py          # Find unprocessed high-score items for Agent 2
 │   ├── suggester.py        # Haiku generates actionable suggestions
 │   ├── executor.py         # Write approved suggestions to staging folder
-│   └── memory.py           # 3-layer memory: outcomes → profile → insights
+│   └── memory.py           # 3-layer memory: outcomes → profile → curated insights (Haiku)
 ├── data/                   # Data layer
 │   ├── database.py         # SQLite + FTS5 index + Agent 2 tables
 │   └── file_watcher.py     # Change detection via file hashing
 ├── api/                    # REST API layer
 │   ├── app.py              # FastAPI endpoints (10) wrapping pipeline
-│   ├── agent_api.py        # Agent 2 endpoints (10) — suggest, approve, execute, etc.
+│   ├── agent_api.py        # Agent 2 endpoints (12) — suggest, approve, execute, insights, etc.
 │   └── chat_api.py         # Chat endpoints (7) — SSE streaming, conversations, events
 ├── mcp_server.py           # MCP server (8 tools, 2 resources, 1 prompt)
 ├── .mcp.json               # Claude Code MCP registration (stdio)
@@ -86,7 +86,7 @@ ImportantDigest/
 │   ├── lib/                # types.ts, api.ts, utils.ts
 │   └── package.json        # Dependencies
 ├── output/                 # Generated markdown summaries
-├── tests/                  # Pytest test suite (606 tests, all passing)
+├── tests/                  # Pytest test suite (664 tests, all passing)
 ├── docs/                   # Planning & reference docs
 │   ├── reference/          # External reference material
 │   ├── architecture.md     # System architecture diagram
@@ -146,6 +146,8 @@ python -m pytest tests/ -v     # 606 tests
 - `POST /api/agent/suggestions/{id}/edit` — edit proposed content (stays pending)
 - `GET /api/agent/history?limit=` — execution history (outcomes)
 - `GET /api/agent/profile` — learned preference profile (stats + patterns)
+- `GET /api/agent/insights` — curated Layer 3 insights (Haiku-generated generalizations)
+- `POST /api/agent/insights/refresh` — force-regenerate curated insights
 
 ## MCP Server (importantdigest)
 Registered in `.mcp.json` (stdio transport). Provides 8 tools for querying the digest system:
@@ -186,8 +188,8 @@ Design doc: `docs/agent2-design.md`. Reference: `docs/reference/nge-*.md`.
 - **Scanner** (`agent/scanner.py`): Finds items with relevance >= 6 not yet processed
 - **Suggester** (`agent/suggester.py`): Haiku generates suggestions with optional user instructions
 - **Executor** (`agent/executor.py`): Writes to `~/Desktop/Agent2_Staging/` by domain
-- **Memory** (`agent/memory.py`): 3-layer system — raw outcomes, computed profile, pre-suggestion checks
-- **DB Tables**: `agent_suggestions` (incl. `user_instructions`), `agent_outcomes`, `agent_preference_profile`
+- **Memory** (`agent/memory.py`): 3-layer system — raw outcomes, computed profile, curated insights (Haiku-generated generalizations, auto-triggered every 10 outcomes or on pattern change, exported to learned-patterns.md)
+- **DB Tables**: `agent_suggestions` (incl. `user_instructions`), `agent_outcomes`, `agent_preference_profile`, `agent_curated_insights`
 - **Cost**: ~$0.001/suggestion (Haiku), ~$0.02/scan (20 items)
 - **Guardrails**: No auto-execute, staging folder only, min_score=6
 - **Workflow**: User-directed (send item → get suggestion → approve → execute) with idempotency gate
@@ -197,17 +199,20 @@ Design doc: `docs/agent2-design.md`. Reference: `docs/reference/nge-*.md`.
 4-layer memory architecture for conversational RAG.
 Design doc: `chat-architecture.md`. Procedural config: `chat/procedural.json`.
 
-**Status**: Complete (Phases A-E). 606 tests passing.
+**Status**: Complete (Phases A-E) + async migration. 664 tests passing.
 
 - **Layer 1 (Short-term)**: `chat_conversations` + `chat_messages` tables. 20-message sliding window.
 - **Layer 2 (Episodic)**: Conversation summaries (auto-generated on end, 4+ messages). `episodic_events` table exists but stays empty until trained on real data.
 - **Layer 3 (Semantic)**: Retriever wires existing FTS5 + vector store. 5 digest items + 5 profile chunks + 3 conversation summaries per turn.
 - **Layer 4 (Procedural)**: `chat/procedural.json` — system rules, domain rules, safety constraints, exploration policy. Pydantic validated. Never LLM-modified.
-- **Engine**: Streaming via SSE. Prompt assembly: system rules → profile → sources → history → message.
+- **Engine**: Async streaming via SSE using `AsyncAnthropic`. Frees threads between token chunks. Prompt assembly: system rules → profile → sources → history → message.
 - **Memory**: Haiku generates ConversationSummary on conversation end. FTS5-searchable for cross-conversation recall.
 - **Eval**: Citation rate + groundedness checks (`chat/eval.py`).
+- **Client**: `chat/_client.py` provides both sync (`get_client()`) and async (`get_async_client()`) Anthropic singletons.
 - **Frontend**: Chat page with SSE streaming, conversation sidebar, model toggle (Haiku/Sonnet), source panel, "Ask about this" from Browse.
+- **DB**: Separate `DigestDatabase` connection for async chat (`app.state.chat_db`). WAL mode handles concurrent access. `cached_statements=0` on all connections (Python 3.12 cache bug fix, CPython #118172).
 - **DB Tables**: `chat_conversations`, `chat_messages`, `episodic_events` + FTS5, `chat_conversations_fts`
+- **Disconnect detection**: `await request.is_disconnected()` in async SSE generator stops streaming when client navigates away.
 
 ## Key Design Decisions
 - Two-call separation for security: summarize raw content (no profile), then score relevance (profile + sanitized summary). Raw untrusted content never shares context with profile data.
@@ -215,7 +220,7 @@ Design doc: `chat-architecture.md`. Procedural config: `chat/procedural.json`.
 - Use Haiku for relevance scoring (~$0.0003/item), Sonnet for summarization
 - Fast domain filter (keyword match) skips API call for irrelevant content
 - Vector store uses SQLite backend with hybrid search (0.7 cosine + 0.3 BM25). Embeddings via OpenAI text-embedding-3-small; feature_hash_embed() fallback for tests. Embedding cache skips unchanged text.
-- Agent 2 memory: Layer 1 (raw outcomes with full context), Layer 2 (computed stats + patterns), pre-suggestion check (recent decisions + rejection hotspots fed to Haiku prompt)
+- Agent 2 memory: Layer 1 (raw outcomes with full context), Layer 2 (computed stats + patterns), Layer 3 (Haiku-generated curated insights, auto-triggered every 10 outcomes or on pattern change, exported to learned-patterns.md), pre-suggestion check (aggregate stats + curated insights + recent decisions + rejection hotspots fed to Haiku prompt)
 - Agent 2 workflow: separate approve (status only) from execute (file write) — user has explicit control at every step. Idempotency gate prevents duplicate suggestions for the same item.
 - Web UI fetches directly from FastAPI (CORS configured), no proxy
 - Detail view uses side panel (Sheet) to stay in browse context

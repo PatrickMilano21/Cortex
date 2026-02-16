@@ -48,3 +48,29 @@
     font-family: "Inter", system-ui, -apple-system, sans-serif;
   }
 }
+
+/* React Flow dark theme overrides */
+.react-flow__background {
+  background-color: oklch(0.145 0 0) !important;
+}
+
+.react-flow__edge-text {
+  fill: oklch(0.708 0 0) !important;
+}
+
+.react-flow__edge-textbg {
+  fill: oklch(0.17 0 0) !important;
+}
+
+.react-flow__minimap {
+  background-color: oklch(0.17 0 0) !important;
+}
+
+.react-flow__minimap-mask {
+  fill: rgba(0, 0, 0, 0.6) !important;
+}
+
+.react-flow__minimap-node {
+  fill: oklch(0.269 0 0) !important;
+  stroke: oklch(0.556 0 0) !important;
+}

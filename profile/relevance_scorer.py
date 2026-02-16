@@ -6,14 +6,19 @@ Security: Two-call separation.
   Call 2 (this file): profile + sanitized summary → Claude Haiku → relevance score.
   Raw content NEVER shares a context window with profile data.
 """
+import logging
+
 import anthropic
 
-from config import ANTHROPIC_API_KEY, HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
+from chat._client import get_client as _get_client
+
+logger = logging.getLogger(__name__)
+from config import HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
 from profile.profile_manager import ProfileManager
 from summarize.cost_tracker import CostTracker
 
 
-RELEVANCE_PROMPT = """You are a relevance scoring system. Given a user profile and a content summary, score how relevant this content is to the user.
+RELEVANCE_PROMPT = """You are a relevance scoring system for a personal intelligence briefing. Score how relevant this content is to the user — not whether it's interesting in general, but whether it matters to THIS person's active work and decisions.
 
 USER PROFILE:
 {profile}
@@ -26,17 +31,27 @@ Title: {title}
 Summary: {summary}
 Tags: {tags}
 
-Score this content's relevance on a scale of 1-10:
-- 1-3: Low relevance, not related to user's interests or projects
-- 4-6: Moderate relevance, tangentially related to interests
-- 7-8: High relevance, directly related to active interests or projects
-- 9-10: Critical, directly impacts an active project or decision
+SCORING RUBRIC:
+- 1-3: Not relevant. Different field, different problems, no connection to active work.
+- 4-5: Loosely related. Same broad field but doesn't inform any specific project or decision.
+- 6: Relevant but not urgent. Connects to an interest area but doesn't change what the user does this week.
+- 7: Directly useful. Informs an active project or sharpens a current thesis. The user should read this.
+- 8: Highly actionable. Contains specific data, techniques, or insights the user can apply immediately to active work.
+- 9-10: Critical. Directly impacts an active decision, contradicts a current assumption, or reveals something the user needs to act on now.
+
+CALIBRATION:
+- A generic "AI is advancing" article for an AI engineer → 4 (too broad to be useful)
+- A tutorial explaining fundamentals the user already knows (e.g. "how transformers work" for an AI engineer) → 4-5 (educational, not actionable — the user already knows this)
+- An old/historical announcement with no new insights (e.g. a model release from 2+ years ago) → 4-5 (historical, nothing to act on)
+- A blog post about RAG optimization for someone building a RAG system → 7 (directly useful technique)
+- VIX term structure data for someone with an active vol trading thesis → 8 (actionable market data)
+- A competitor launching a product identical to the user's project → 9 (critical strategic info)
 
 Respond in exactly this format:
 Score: [number 1-10]
 Priority: [skip/skim/read/must-read]
-Reason: [1-2 sentences explaining why this is or isn't relevant to the user]
-Domains: [comma-separated list of matching profile domains, or "none"]"""
+Reason: [1-2 sentences: WHY this matters to the user and WHAT they should do with it. Not "this is relevant to AI interests" — say what specifically is useful and for which project or decision.]
+Domains: [1-2 most directly relevant profile domains, or "none". Do NOT list every tangentially related domain — only the 1-2 where this content has genuine impact.]"""
 
 
 def score_relevance(
@@ -98,7 +113,7 @@ def score_relevance(
         tags=" ".join(summary.get("tags", [])),
     )
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = _get_client()
 
     try:
         response = client.messages.create(
@@ -117,12 +132,12 @@ def score_relevance(
                 input_price=HAIKU_COST_PER_M_INPUT,
                 output_price=HAIKU_COST_PER_M_OUTPUT,
             )
-            print(f"  Relevance: {response.usage.input_tokens:,} in / {response.usage.output_tokens:,} out | Cost: ${item_cost:.4f}")
+            logger.info("Relevance: %s in / %s out | Cost: $%.4f", f"{response.usage.input_tokens:,}", f"{response.usage.output_tokens:,}", item_cost)
 
         return _parse_relevance(raw)
 
     except Exception as e:
-        print(f"  Relevance scoring error: {e}")
+        logger.error("Relevance scoring error: %s", e)
         return {
             "score": 5,
             "priority": "read",
@@ -158,5 +173,21 @@ def _parse_relevance(raw: str) -> dict:
             domains_str = line.split(":", 1)[1].strip()
             if domains_str.lower() != "none":
                 result["domains"] = [d.strip() for d in domains_str.split(",") if d.strip()]
+
+    # --- Post-processing: enforce domain cap and priority-score alignment ---
+    # Cap domains at 2 (LLM often over-lists)
+    if len(result["domains"]) > 2:
+        result["domains"] = result["domains"][:2]
+
+    # Enforce deterministic priority from score (LLM is inconsistent)
+    score = result["score"]
+    if score <= 3:
+        result["priority"] = "skip"
+    elif score <= 5:
+        result["priority"] = "skim"
+    elif score <= 7:
+        result["priority"] = "read"
+    else:
+        result["priority"] = "must-read"
 
     return result

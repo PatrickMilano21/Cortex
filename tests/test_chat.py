@@ -2,9 +2,29 @@
 
 import json
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, AsyncMock
 
+import anthropic
 from data.database import DigestDatabase
+
+
+# ---------------------------------------------------------------------------
+# Async iterator helper for mocking stream.text_stream
+# ---------------------------------------------------------------------------
+
+class _AsyncIterator:
+    """Wraps a list into an async iterator for mocking async for loops."""
+    def __init__(self, items):
+        self._iter = iter(items)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration:
+            raise StopAsyncIteration
 from chat.schemas import (
     ConversationSummary,
     EpisodicEvent,
@@ -15,7 +35,7 @@ from chat.schemas import (
 )
 from chat.retriever import retrieve_sources, format_sources_for_prompt
 from chat.engine import _build_system_prompt, _build_messages, _load_procedural_config, chat_stream, chat_sync
-from chat.memory import end_conversation
+from chat.memory import end_conversation, extract_episodic_events
 from chat.eval import evaluate_response
 from summarize.cost_tracker import CostTracker
 
@@ -551,32 +571,42 @@ From my analysis, this trend will likely continue through Q2."""
 # ===========================================================================
 
 class TestChatStream:
-    """Tests for chat_stream() with mocked Anthropic streaming SDK."""
+    """Tests for chat_stream() with mocked AsyncAnthropic streaming SDK."""
 
-    def _make_mock_stream(self, texts, input_tokens=100, output_tokens=50):
-        """Create a mock Anthropic streaming context manager."""
+    def _make_async_mock_stream(self, texts, input_tokens=100, output_tokens=50):
+        """Create a mock for AsyncAnthropic's messages.stream() async context manager."""
         mock_stream = MagicMock()
-        mock_stream.__enter__ = MagicMock(return_value=mock_stream)
-        mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_stream.text_stream = iter(texts)
+
+        # async for text in stream.text_stream
+        mock_stream.text_stream = _AsyncIterator(texts)
+
+        # await stream.get_final_message()
         final_msg = MagicMock()
         final_msg.usage.input_tokens = input_tokens
         final_msg.usage.output_tokens = output_tokens
-        mock_stream.get_final_message.return_value = final_msg
-        return mock_stream
+        final_msg.stop_reason = "end_turn"
+        mock_stream.get_final_message = AsyncMock(return_value=final_msg)
 
-    @patch("chat.engine._get_client")
+        # async with client.messages.stream(...) as stream:
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=mock_stream)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        return cm
+
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_yields_sources_text_done(self, mock_config, mock_get_client, db):
+    async def test_stream_yields_sources_text_done(self, mock_config, mock_get_client, db):
         """Verify event sequence: sources → text chunks → done."""
         mock_config.return_value = ProceduralConfig()
-        mock_stream = self._make_mock_stream(["Hello", " world!"])
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        mock_cm = self._make_async_mock_stream(["Hello", " world!"])
+        mock_get_client.return_value.messages.stream.return_value = mock_cm
 
         cid = db.create_conversation("Test", "haiku")
         cost_tracker = CostTracker(budget=1.0)
 
-        events = list(chat_stream(cid, "Hi", db, cost_tracker=cost_tracker))
+        events = []
+        async for event in chat_stream(cid, "Hi", db, cost_tracker=cost_tracker):
+            events.append(event)
 
         types = [e["type"] for e in events]
         assert types[0] == "sources"
@@ -599,31 +629,40 @@ class TestChatStream:
         # Verify cost tracked
         assert len(cost_tracker.items) == 1
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_error_yields_error_event(self, mock_config, mock_get_client, db):
+    async def test_stream_error_yields_error_event(self, mock_config, mock_get_client, db):
         """Verify error event on API failure."""
         import anthropic as anthropic_mod
         mock_config.return_value = ProceduralConfig()
+
+        # Make async context manager that raises on iteration
         mock_stream = MagicMock()
-        mock_stream.__enter__ = MagicMock(return_value=mock_stream)
-        mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_stream.text_stream = iter([])
-        mock_stream.get_final_message.side_effect = anthropic_mod.APIConnectionError(request=MagicMock())
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        mock_stream.text_stream = _AsyncIterator([])
+        mock_stream.get_final_message = AsyncMock(
+            side_effect=anthropic_mod.APIConnectionError(request=MagicMock())
+        )
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=mock_stream)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        mock_get_client.return_value.messages.stream.return_value = cm
 
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
 
         error_events = [e for e in events if e["type"] == "error"]
         assert len(error_events) == 1
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_invalid_model(self, mock_config, mock_get_client, db):
+    async def test_stream_invalid_model(self, mock_config, mock_get_client, db):
         """Invalid model yields error event immediately."""
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db, model="gpt-4"))
+        events = []
+        async for event in chat_stream(cid, "Hi", db, model="gpt-4"):
+            events.append(event)
 
         assert len(events) == 1
         assert events[0]["type"] == "error"
@@ -631,16 +670,18 @@ class TestChatStream:
         # Should not have called Anthropic at all
         mock_get_client.assert_not_called()
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_sonnet_model(self, mock_config, mock_get_client, db):
+    async def test_stream_sonnet_model(self, mock_config, mock_get_client, db):
         """Verify sonnet model path uses correct model_id."""
         mock_config.return_value = ProceduralConfig()
-        mock_stream = self._make_mock_stream(["Response"])
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        mock_cm = self._make_async_mock_stream(["Response"])
+        mock_get_client.return_value.messages.stream.return_value = mock_cm
 
         cid = db.create_conversation("Test", "sonnet")
-        events = list(chat_stream(cid, "Hi", db, model="sonnet"))
+        events = []
+        async for event in chat_stream(cid, "Hi", db, model="sonnet"):
+            events.append(event)
 
         # Verify model_id passed to Anthropic
         call_kwargs = mock_get_client.return_value.messages.stream.call_args[1]
@@ -651,9 +692,9 @@ class TestChatStream:
         assert len(done) == 1
         assert done[0]["message"]["model_used"] == "sonnet"
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_budget_exhausted(self, mock_config, mock_get_client, db):
+    async def test_stream_budget_exhausted(self, mock_config, mock_get_client, db):
         """Verify error event when budget is zero."""
         mock_config.return_value = ProceduralConfig()
         cid = db.create_conversation("Test", "haiku")
@@ -663,7 +704,9 @@ class TestChatStream:
         cost_tracker.record(1000000, 0, item_label="exhaust",
                             input_price=1.0, output_price=1.0)
 
-        events = list(chat_stream(cid, "Hi", db, cost_tracker=cost_tracker))
+        events = []
+        async for event in chat_stream(cid, "Hi", db, cost_tracker=cost_tracker):
+            events.append(event)
 
         error_events = [e for e in events if e["type"] == "error"]
         assert any("budget" in e["error"].lower() for e in error_events)
@@ -674,24 +717,27 @@ class TestChatStream:
 # ===========================================================================
 
 class TestChatSync:
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_sync_collects_all_events(self, mock_config, mock_get_client, db):
+    async def test_sync_collects_all_events(self, mock_config, mock_get_client, db):
         """Verify chat_sync aggregates sources + message correctly."""
         mock_config.return_value = ProceduralConfig()
 
+        # Async mock stream
         mock_stream = MagicMock()
-        mock_stream.__enter__ = MagicMock(return_value=mock_stream)
-        mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_stream.text_stream = iter(["Hello ", "sync!"])
+        mock_stream.text_stream = _AsyncIterator(["Hello ", "sync!"])
         final_msg = MagicMock()
         final_msg.usage.input_tokens = 80
         final_msg.usage.output_tokens = 30
-        mock_stream.get_final_message.return_value = final_msg
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        final_msg.stop_reason = "end_turn"
+        mock_stream.get_final_message = AsyncMock(return_value=final_msg)
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=mock_stream)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        mock_get_client.return_value.messages.stream.return_value = cm
 
         cid = db.create_conversation("Sync Test", "haiku")
-        result = chat_sync(cid, "Test message", db)
+        result = await chat_sync(cid, "Test message", db)
 
         assert result["error"] is None
         assert result["message"] is not None
@@ -795,23 +841,25 @@ class TestMemoryEdgeCases:
 # ===========================================================================
 
 class TestTypedExceptions:
-    """Tests for typed Anthropic exception handling in chat_stream."""
+    """Tests for typed Anthropic exception handling in async chat_stream."""
 
-    def _make_mock_stream(self, texts, input_tokens=100, output_tokens=50, stop_reason="end_turn"):
+    def _make_async_mock_stream(self, texts, input_tokens=100, output_tokens=50, stop_reason="end_turn"):
+        """Create a mock for AsyncAnthropic's messages.stream() async context manager."""
         mock_stream = MagicMock()
-        mock_stream.__enter__ = MagicMock(return_value=mock_stream)
-        mock_stream.__exit__ = MagicMock(return_value=False)
-        mock_stream.text_stream = iter(texts)
+        mock_stream.text_stream = _AsyncIterator(texts)
         final_msg = MagicMock()
         final_msg.usage.input_tokens = input_tokens
         final_msg.usage.output_tokens = output_tokens
         final_msg.stop_reason = stop_reason
-        mock_stream.get_final_message.return_value = final_msg
-        return mock_stream
+        mock_stream.get_final_message = AsyncMock(return_value=final_msg)
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=mock_stream)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        return cm
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_typed_auth_error(self, mock_config, mock_get_client, db):
+    async def test_stream_typed_auth_error(self, mock_config, mock_get_client, db):
         """AuthenticationError yields specific error message."""
         import anthropic as anthropic_mod
         mock_config.return_value = ProceduralConfig()
@@ -823,14 +871,16 @@ class TestTypedExceptions:
             )
         )
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
         error_events = [e for e in events if e["type"] == "error"]
         assert len(error_events) == 1
         assert "Authentication failed" in error_events[0]["error"]
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_typed_rate_limit(self, mock_config, mock_get_client, db):
+    async def test_stream_typed_rate_limit(self, mock_config, mock_get_client, db):
         """RateLimitError yields specific error message."""
         import anthropic as anthropic_mod
         mock_config.return_value = ProceduralConfig()
@@ -842,14 +892,16 @@ class TestTypedExceptions:
             )
         )
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
         error_events = [e for e in events if e["type"] == "error"]
         assert len(error_events) == 1
         assert "Rate limited" in error_events[0]["error"]
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_typed_bad_request(self, mock_config, mock_get_client, db):
+    async def test_stream_typed_bad_request(self, mock_config, mock_get_client, db):
         """BadRequestError yields specific error message."""
         import anthropic as anthropic_mod
         mock_config.return_value = ProceduralConfig()
@@ -861,49 +913,57 @@ class TestTypedExceptions:
             )
         )
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
         error_events = [e for e in events if e["type"] == "error"]
         assert len(error_events) == 1
         assert "Invalid request" in error_events[0]["error"]
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_context_overflow(self, mock_config, mock_get_client, db):
+    async def test_stream_context_overflow(self, mock_config, mock_get_client, db):
         """Messages exceeding ~180K estimated tokens yield error event."""
         mock_config.return_value = ProceduralConfig()
         cid = db.create_conversation("Test", "haiku")
         # 180,000 tokens * 4 chars/token = 720,000 chars needed
         huge_message = "x" * 800_000
-        events = list(chat_stream(cid, huge_message, db))
+        events = []
+        async for event in chat_stream(cid, huge_message, db):
+            events.append(event)
         error_events = [e for e in events if e["type"] == "error"]
         assert any("too large" in e["error"].lower() for e in error_events)
         # Should NOT have called the Anthropic API
         mock_get_client.return_value.messages.stream.assert_not_called()
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_stop_reason_in_done(self, mock_config, mock_get_client, db):
+    async def test_stream_stop_reason_in_done(self, mock_config, mock_get_client, db):
         """Verify stop_reason appears in done event."""
         mock_config.return_value = ProceduralConfig()
-        mock_stream = self._make_mock_stream(["Response"], stop_reason="max_tokens")
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        mock_cm = self._make_async_mock_stream(["Response"], stop_reason="max_tokens")
+        mock_get_client.return_value.messages.stream.return_value = mock_cm
 
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
         done_events = [e for e in events if e["type"] == "done"]
         assert len(done_events) == 1
         assert done_events[0]["message"]["stop_reason"] == "max_tokens"
 
-    @patch("chat.engine._get_client")
+    @patch("chat.engine.get_async_client")
     @patch("chat.engine._load_procedural_config")
-    def test_stream_eval_metrics_in_done(self, mock_config, mock_get_client, db):
+    async def test_stream_eval_metrics_in_done(self, mock_config, mock_get_client, db):
         """Verify done event includes eval metrics."""
         mock_config.return_value = ProceduralConfig()
-        mock_stream = self._make_mock_stream(["Based on [1], this is good."])
-        mock_get_client.return_value.messages.stream.return_value = mock_stream
+        mock_cm = self._make_async_mock_stream(["Based on [1], this is good."])
+        mock_get_client.return_value.messages.stream.return_value = mock_cm
 
         cid = db.create_conversation("Test", "haiku")
-        events = list(chat_stream(cid, "Hi", db))
+        events = []
+        async for event in chat_stream(cid, "Hi", db):
+            events.append(event)
         done_events = [e for e in events if e["type"] == "done"]
         assert len(done_events) == 1
         assert "eval" in done_events[0]
@@ -984,3 +1044,524 @@ class TestEpisodicSearchSuperseded:
         result_ids = [r["id"] for r in results]
         assert old_id not in result_ids
         assert new_id in result_ids
+
+
+# ===========================================================================
+# Episodic Event Extraction Tests
+# ===========================================================================
+
+def _make_extraction_response(events: list[dict]):
+    """Build a mock Haiku response for extraction."""
+    mock = MagicMock()
+    mock.content = [MagicMock(text=json.dumps({"events": events}))]
+    mock.usage.input_tokens = 400
+    mock.usage.output_tokens = 100
+    return mock
+
+
+def _make_reconciliation_response(decisions: list[dict]):
+    """Build a mock Haiku response for reconciliation."""
+    mock = MagicMock()
+    mock.content = [MagicMock(text=json.dumps({"decisions": decisions}))]
+    mock.usage.input_tokens = 200
+    mock.usage.output_tokens = 80
+    return mock
+
+
+class TestExtractEpisodicEvents:
+    """Tests for extract_episodic_events() — Phase 1 extraction."""
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_basic(self, mock_get_client, db):
+        """Two high-confidence events are saved to DB."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "SQLite over Postgres for personal projects",
+                "domain": "engineering",
+                "outcome": "Prefers SQLite for personal projects",
+                "context": "User said: I always use SQLite",
+                "confidence": "high",
+                "reasoning": "Direct preference statement",
+            },
+            {
+                "type": "insight",
+                "topic": "AI capex shifting to second order plays",
+                "domain": "trading",
+                "outcome": "Believes AI spend moving downstream",
+                "context": "Discussed capex cycle thesis",
+                "confidence": "high",
+                "reasoning": "Novel thesis articulation",
+            },
+        ])
+
+        summary = {
+            "summary_text": "Discussed database choices and AI capex.",
+            "topics_discussed": ["databases", "AI capex"],
+            "key_outcomes": ["chose SQLite"],
+        }
+        result = extract_episodic_events(1, summary, "User: I prefer SQLite...", db)
+        assert len(result) == 2
+        assert result[0]["type"] == "preference"
+        assert result[0]["confidence"] == 1.0  # "high" → 1.0
+        assert result[1]["domain"] == "trading"
+
+        # Verify saved to DB
+        events = db.list_episodic_events()
+        assert len(events) == 2
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_empty(self, mock_get_client, db):
+        """Haiku returns no events — empty list, nothing saved."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([])
+
+        result = extract_episodic_events(1, {"summary_text": "Short chat"}, "User: hi", db)
+        assert result == []
+        assert db.list_episodic_events() == []
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_filters_low_confidence(self, mock_get_client, db):
+        """Events with 'low' confidence (maps to 0.65, below 0.7) are filtered."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "Might prefer React over Vue for frontend",
+                "domain": "engineering",
+                "outcome": "Seems to lean toward React",
+                "confidence": "low",
+            },
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert result == []
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_quality_gate_short_topic(self, mock_get_client, db):
+        """Events with topic < 15 chars are rejected."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "dark mode",  # 9 chars — too short
+                "outcome": "prefers dark backgrounds",
+                "confidence": "high",
+            },
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert result == []
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_confidence_mapping(self, mock_get_client, db):
+        """Verify confidence discrete labels map correctly."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {"type": "preference", "topic": "High confidence event topic here", "confidence": "high"},
+            {"type": "insight", "topic": "Medium confidence event topic here", "confidence": "medium"},
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 2
+        assert result[0]["confidence"] == 1.0
+        assert result[1]["confidence"] == 0.8
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_normalizes_invalid_type(self, mock_get_client, db):
+        """Invalid event type normalizes to 'preference'."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "opinion",  # not a valid type
+                "topic": "Prefers explicit types over implicit",
+                "outcome": "Stated clear preference",
+                "confidence": "high",
+            },
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 1
+        assert result[0]["type"] == "preference"
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_normalizes_invalid_domain(self, mock_get_client, db):
+        """Invalid domain normalizes to empty string."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "insight",
+                "topic": "Some insight about a random topic area",
+                "domain": "quantum_physics",  # not a valid domain
+                "outcome": "Stated something",
+                "confidence": "high",
+            },
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 1
+        assert result[0]["domain"] == ""
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_api_error(self, mock_get_client, db):
+        """APIError returns empty list gracefully."""
+        mock_get_client.return_value.messages.create.side_effect = anthropic.APIConnectionError(
+            request=MagicMock()
+        )
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert result == []
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_invalid_json(self, mock_get_client, db):
+        """Garbage response returns empty list gracefully."""
+        mock_resp = MagicMock()
+        mock_resp.content = [MagicMock(text="This is not JSON at all!!!")]
+        mock_resp.usage.input_tokens = 100
+        mock_resp.usage.output_tokens = 20
+        mock_get_client.return_value.messages.create.return_value = mock_resp
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert result == []
+
+    def test_extract_events_budget_check(self, db):
+        """Low budget skips extraction entirely."""
+        cost_tracker = CostTracker(budget=0.005)
+        cost_tracker.record(1000000, 0, item_label="exhaust",
+                            input_price=1.0, output_price=1.0)
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db,
+                                         cost_tracker=cost_tracker)
+        assert result == []
+
+
+class TestReconciliation:
+    """Tests for Phase 2 reconciliation logic."""
+
+    @patch("chat.memory._get_client")
+    def test_reconcile_skipped_when_store_empty(self, mock_get_client, db):
+        """Empty event store → Phase 2 not called, only 1 Haiku call."""
+        mock_get_client.return_value.messages.create.return_value = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "Prefers async Python over threading",
+                "domain": "engineering",
+                "outcome": "Stated async preference",
+                "confidence": "high",
+            },
+        ])
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 1
+        # Only 1 call (extraction), not 2 (no reconciliation)
+        assert mock_get_client.return_value.messages.create.call_count == 1
+
+    @patch("chat.memory._get_client")
+    def test_reconcile_supersedes_existing(self, mock_get_client, db):
+        """Phase 2 SUPERSEDE decision replaces old event."""
+        # Pre-populate an existing event
+        old_id = db.save_episodic_event({
+            "type": "preference",
+            "topic": "database choice for personal projects",
+            "outcome": "Prefers Postgres",
+            "confidence": 0.9,
+        })
+
+        # Mock Phase 1 extraction — topic words overlap with existing for FTS5 match
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "database choice for personal projects",
+                "domain": "engineering",
+                "outcome": "Now prefers SQLite over Postgres",
+                "confidence": "high",
+            },
+        ])
+        # Mock Phase 2 reconciliation
+        reconciliation_resp = _make_reconciliation_response([
+            {"candidate_index": 0, "action": "SUPERSEDE", "supersedes_id": old_id, "reason": "Updated preference"},
+        ])
+        mock_get_client.return_value.messages.create.side_effect = [
+            extraction_resp, reconciliation_resp,
+        ]
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 1
+        assert result[0]["outcome"] == "Now prefers SQLite over Postgres"
+
+        # Old event should be superseded
+        events = db.list_episodic_events()  # excludes superseded
+        assert len(events) == 1
+        assert events[0]["outcome"] == "Now prefers SQLite over Postgres"
+
+    @patch("chat.memory._get_client")
+    def test_reconcile_skips_duplicate(self, mock_get_client, db):
+        """Phase 2 SKIP decision does not save the candidate."""
+        db.save_episodic_event({
+            "type": "preference",
+            "topic": "database choice for personal projects",
+            "outcome": "Prefers SQLite",
+            "confidence": 0.9,
+        })
+
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "database choice for personal projects",
+                "outcome": "Prefers SQLite",
+                "confidence": "high",
+            },
+        ])
+        reconciliation_resp = _make_reconciliation_response([
+            {"candidate_index": 0, "action": "SKIP", "supersedes_id": None, "reason": "Already captured"},
+        ])
+        mock_get_client.return_value.messages.create.side_effect = [
+            extraction_resp, reconciliation_resp,
+        ]
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert result == []
+
+        # Only the original event exists
+        events = db.list_episodic_events()
+        assert len(events) == 1
+
+    @patch("chat.memory._get_client")
+    def test_reconcile_adds_new_with_existing(self, mock_get_client, db):
+        """Phase 2 ADD decision saves alongside existing events."""
+        db.save_episodic_event({
+            "type": "preference",
+            "topic": "database choice for personal projects",
+            "outcome": "Prefers SQLite",
+            "confidence": 0.9,
+        })
+
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "insight",
+                "topic": "database indexing strategy for FTS5",
+                "domain": "engineering",
+                "outcome": "FTS5 trigram tokenizer works best",
+                "confidence": "high",
+            },
+        ])
+        reconciliation_resp = _make_reconciliation_response([
+            {"candidate_index": 0, "action": "ADD", "supersedes_id": None, "reason": "New information"},
+        ])
+        mock_get_client.return_value.messages.create.side_effect = [
+            extraction_resp, reconciliation_resp,
+        ]
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        assert len(result) == 1
+
+        events = db.list_episodic_events()
+        assert len(events) == 2
+
+    @patch("chat.memory._get_client")
+    def test_reconcile_rejects_hallucinated_supersedes_id(self, mock_get_client, db):
+        """LLM-provided supersedes_id not in our sent set must be ignored."""
+        old_id = db.save_episodic_event({
+            "type": "preference",
+            "topic": "database choice for personal projects",
+            "outcome": "Prefers Postgres",
+            "confidence": 0.9,
+        })
+
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "database choice for personal projects",
+                "domain": "engineering",
+                "outcome": "Now prefers SQLite",
+                "confidence": "high",
+            },
+        ])
+        # LLM hallucinates a supersedes_id (99999) that was never in our sent set
+        reconciliation_resp = _make_reconciliation_response([
+            {"candidate_index": 0, "action": "SUPERSEDE", "supersedes_id": 99999, "reason": "Updated"},
+        ])
+        mock_get_client.return_value.messages.create.side_effect = [
+            extraction_resp, reconciliation_resp,
+        ]
+
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db)
+        # Event still saved (SUPERSEDE creates the new event regardless)
+        assert len(result) == 1
+
+        # But old event should NOT be superseded (hallucinated ID rejected)
+        events = db.list_episodic_events()
+        assert len(events) == 2  # Both exist — no supersession happened
+        outcomes = {e["outcome"] for e in events}
+        assert "Prefers Postgres" in outcomes
+        assert "Now prefers SQLite" in outcomes
+
+
+class TestExtractionIntegration:
+    """Integration tests: extraction wired into end_conversation()."""
+
+    @patch("chat.memory._get_client")
+    def test_end_conversation_extracts_events(self, mock_get_client, db):
+        """Full integration: summary + extraction both succeed."""
+        cid = db.create_conversation("Test Chat", "haiku")
+        for i in range(5):
+            db.save_message(cid, "user" if i % 2 == 0 else "assistant", f"Msg {i}")
+
+        # First call: summary, Second call: extraction
+        summary_resp = MagicMock()
+        summary_resp.content = [MagicMock(text=json.dumps({
+            "topics_discussed": ["AI agents"],
+            "key_outcomes": ["Decided on approach"],
+            "follow_up_needed": [],
+            "summary_text": "Discussed AI agent architecture.",
+        }))]
+        summary_resp.usage.input_tokens = 300
+        summary_resp.usage.output_tokens = 80
+
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "workflow",
+                "topic": "AI agent two-phase extraction pattern",
+                "domain": "engineering",
+                "outcome": "Decided to use extract-then-reconcile",
+                "confidence": "high",
+            },
+        ])
+
+        mock_get_client.return_value.messages.create.side_effect = [
+            summary_resp, extraction_resp,
+        ]
+
+        result = end_conversation(cid, db)
+        assert result is not None
+        assert "AI agents" in result["topics_discussed"]
+
+        # Events should be saved
+        events = db.list_episodic_events()
+        assert len(events) == 1
+        assert events[0]["source_type"] == "conversation"
+        assert events[0]["source_id"] == cid
+
+    @patch("chat.memory._get_client")
+    def test_end_conversation_extraction_failure_still_returns_summary(self, mock_get_client, db):
+        """Extraction fails but summary is still returned."""
+        cid = db.create_conversation("Test Chat", "haiku")
+        for i in range(5):
+            db.save_message(cid, "user" if i % 2 == 0 else "assistant", f"Msg {i}")
+
+        summary_resp = MagicMock()
+        summary_resp.content = [MagicMock(text=json.dumps({
+            "topics_discussed": ["testing"],
+            "key_outcomes": ["coverage"],
+            "follow_up_needed": [],
+            "summary_text": "Discussed test coverage.",
+        }))]
+        summary_resp.usage.input_tokens = 200
+        summary_resp.usage.output_tokens = 60
+
+        # Extraction call raises
+        extraction_resp = MagicMock()
+        extraction_resp.content = [MagicMock(text="NOT JSON")]
+        extraction_resp.usage.input_tokens = 100
+        extraction_resp.usage.output_tokens = 20
+
+        mock_get_client.return_value.messages.create.side_effect = [
+            summary_resp, extraction_resp,
+        ]
+
+        result = end_conversation(cid, db)
+        assert result is not None
+        assert result["topics_discussed"] == ["testing"]
+        # No events saved
+        assert db.list_episodic_events() == []
+
+    @patch("chat.memory._get_client")
+    def test_extract_events_cost_tracking(self, mock_get_client, db):
+        """Cost tracker records both extraction and reconciliation calls."""
+        # Pre-populate an event to trigger reconciliation — topic must match FTS5
+        db.save_episodic_event({
+            "type": "preference",
+            "topic": "prefers explicit over implicit typing",
+            "outcome": "Stated preference",
+            "confidence": 0.9,
+        })
+
+        extraction_resp = _make_extraction_response([
+            {
+                "type": "preference",
+                "topic": "prefers explicit over implicit typing",
+                "outcome": "Now prefers strict typing",
+                "confidence": "high",
+            },
+        ])
+        reconciliation_resp = _make_reconciliation_response([
+            {"candidate_index": 0, "action": "ADD", "supersedes_id": None, "reason": "New detail"},
+        ])
+        mock_get_client.return_value.messages.create.side_effect = [
+            extraction_resp, reconciliation_resp,
+        ]
+
+        cost_tracker = CostTracker(budget=1.0)
+        result = extract_episodic_events(1, {"summary_text": "test"}, "msg", db,
+                                         cost_tracker=cost_tracker)
+        assert len(result) == 1
+
+        # Should have 2 cost records: extraction + reconciliation
+        labels = [item["label"] for item in cost_tracker.items]
+        assert "chat_events:1" in labels
+        assert "chat_events_reconcile:1" in labels
+
+
+class TestEpisodicRetrieval:
+    """Tests for episodic events in retriever."""
+
+    def test_retrieve_includes_episodic(self, db):
+        """Saved events appear in retrieve_sources() results."""
+        db.save_episodic_event({
+            "type": "preference",
+            "topic": "SQLite over Postgres for personal projects",
+            "outcome": "Prefers SQLite for personal projects",
+            "confidence": 0.9,
+            "source_type": "conversation",
+            "source_id": 1,
+        })
+
+        sources = retrieve_sources("SQLite Postgres personal", db, n_episodic=3)
+        episodic = [s for s in sources if s.type == "episodic"]
+        assert len(episodic) >= 1
+        assert "[preference]" in episodic[0].title
+        assert "SQLite" in episodic[0].title
+
+    def test_retrieve_filters_low_confidence_events(self, db):
+        """Events with confidence < 0.5 are excluded at retrieval time."""
+        db.save_episodic_event({
+            "type": "insight",
+            "topic": "some low confidence insight about markets",
+            "outcome": "Vague market observation",
+            "confidence": 0.3,
+        })
+
+        sources = retrieve_sources("low confidence insight markets", db, n_episodic=3)
+        episodic = [s for s in sources if s.type == "episodic"]
+        assert len(episodic) == 0
+
+    def test_retrieve_episodic_disabled(self, db):
+        """n_episodic=0 skips episodic retrieval entirely."""
+        db.save_episodic_event({
+            "type": "preference",
+            "topic": "prefers dark mode for user interfaces",
+            "outcome": "Dark mode always",
+            "confidence": 0.9,
+        })
+
+        sources = retrieve_sources("dark mode interfaces", db, n_episodic=0)
+        episodic = [s for s in sources if s.type == "episodic"]
+        assert len(episodic) == 0
+
+    def test_format_episodic_source(self):
+        """Verify formatting with (Memory: ...) prefix."""
+        sources = [
+            ChatSource(
+                index=1, type="episodic", id=5,
+                title="[preference] SQLite over Postgres",
+                snippet="Prefers SQLite for personal projects",
+                score=1.0,
+            ),
+        ]
+        text = format_sources_for_prompt(sources)
+        assert "[1] (Memory: [preference] SQLite over Postgres)" in text
+        assert "Prefers SQLite" in text

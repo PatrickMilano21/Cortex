@@ -1,3 +1,4 @@
+import logging
 import re
 import json
 import subprocess
@@ -5,6 +6,8 @@ import tempfile
 from pathlib import Path
 import requests
 from config import YTDLP_PATH, FFMPEG_PATH
+
+logger = logging.getLogger(__name__)
 
 
 def extract_tweet(url: str) -> dict:
@@ -45,7 +48,7 @@ def extract_tweet(url: str) -> dict:
         if syndication["has_video"]:
             # Prefer QT video URL if the video is on a quoted tweet
             video_url = syndication.get("qt_video_url") or url
-            print(f"    Video detected! Downloading and transcribing...")
+            logger.info("Video detected! Downloading and transcribing...")
             transcript = _transcribe_twitter_video(video_url)
             if transcript:
                 result["video_transcript"] = transcript
@@ -65,7 +68,7 @@ def extract_tweet(url: str) -> dict:
         result["extraction_method"] = YTDLP_PATH
 
         if ytdlp["has_video"]:
-            print(f"    Video detected! Downloading and transcribing...")
+            logger.info("Video detected! Downloading and transcribing...")
             transcript = _transcribe_twitter_video(url)
             if transcript:
                 result["video_transcript"] = transcript
@@ -120,7 +123,7 @@ def _syndication_api_raw(tweet_id: str) -> dict | None:
             return None
         return resp.json()
     except Exception as e:
-        print(f"    Syndication API raw fetch error: {e}")
+        logger.warning("Syndication API raw fetch error: %s", e)
         return None
 
 
@@ -212,7 +215,7 @@ def _syndication_api(tweet_id: str) -> dict | None:
             "qt_video_url": qt_video_url,
         }
     except Exception as e:
-        print(f"    Syndication API error: {e}")
+        logger.warning("Syndication API error: %s", e)
         return None
 
 
@@ -223,7 +226,7 @@ def _transcribe_twitter_video(url: str) -> str | None:
             output_template = str(Path(tmpdir) / "video.%(ext)s")
 
             # Download audio only with yt-dlp
-            print(f"    Downloading audio...")
+            logger.info("Downloading audio...")
             dl_result = subprocess.run(
                 [
                     YTDLP_PATH,
@@ -237,7 +240,7 @@ def _transcribe_twitter_video(url: str) -> str | None:
             )
 
             if dl_result.returncode != 0:
-                print(f"    yt-dlp error: {dl_result.stderr[:200]}")
+                logger.warning("yt-dlp error: %s", dl_result.stderr[:200])
                 return None
 
             # Find the downloaded audio file
@@ -246,11 +249,11 @@ def _transcribe_twitter_video(url: str) -> str | None:
                 # yt-dlp might have saved as different format
                 audio_files = list(Path(tmpdir).glob("video.*"))
             if not audio_files:
-                print(f"    No audio file found after download")
+                logger.warning("No audio file found after download")
                 return None
 
             audio_path = audio_files[0]
-            print(f"    Transcribing audio...")
+            logger.info("Transcribing audio...")
 
             # Convert to wav if needed for speech_recognition
             wav_path = Path(tmpdir) / "audio.wav"
@@ -273,24 +276,24 @@ def _transcribe_twitter_video(url: str) -> str | None:
             try:
                 transcript_text = recognizer.recognize_google(audio_data)
             except sr.UnknownValueError:
-                print(f"    No speech detected (likely a visual demo)")
+                logger.info("No speech detected (likely a visual demo)")
                 return None
             except sr.RequestError as e:
-                print(f"    Speech API error: {e}")
+                logger.error("Speech API error: %s", e)
                 return None
 
             if transcript_text:
-                print(f"    Transcript: {len(transcript_text)} chars")
+                logger.info("Transcript: %d chars", len(transcript_text))
                 return transcript_text
             else:
-                print(f"    Whisper returned empty transcript")
+                logger.warning("Whisper returned empty transcript")
                 return None
 
     except subprocess.TimeoutExpired:
-        print(f"    Download timed out")
+        logger.warning("Download timed out")
         return None
     except Exception as e:
-        print(f"    Transcription error: {e}")
+        logger.error("Transcription error: %s", e)
         return None
 
 

@@ -2,18 +2,19 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, Search, Upload, User, Bot, MessageSquare, Menu, X } from "lucide-react";
+import { LayoutDashboard, Search, Upload, Brain, Bot, MessageSquare, Network, Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 
 const links = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/dashboard/profile", label: "Brain", icon: Brain },
+  { href: "/dashboard", label: "Feed", icon: LayoutDashboard },
   { href: "/dashboard/browse", label: "Browse", icon: Search },
   { href: "/dashboard/upload", label: "Upload", icon: Upload },
   { href: "/dashboard/chat", label: "Chat", icon: MessageSquare },
   { href: "/dashboard/agent", label: "Agent", icon: Bot },
-  { href: "/dashboard/profile", label: "Profile", icon: User },
+  { href: "/dashboard/explorer", label: "Explorer", icon: Network },
 ];
 
 export function NavSidebar() {

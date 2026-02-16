@@ -204,7 +204,7 @@ class TestDomainFilter:
 # ---------------------------------------------------------------------------
 
 class TestScoreRelevance:
-    @patch("profile.relevance_scorer.anthropic.Anthropic")
+    @patch("profile.relevance_scorer._get_client")
     def test_relevant_content_gets_high_score(self, mock_anthropic_cls, ai_summary, profile_manager_with_data, mock_haiku_response):
         from profile.relevance_scorer import score_relevance
 
@@ -237,7 +237,7 @@ class TestScoreRelevance:
         result = score_relevance(skipped, profile_manager_with_data)
         assert result["score"] == 0
 
-    @patch("profile.relevance_scorer.anthropic.Anthropic")
+    @patch("profile.relevance_scorer._get_client")
     def test_cost_tracking(self, mock_anthropic_cls, ai_summary, profile_manager_with_data, mock_haiku_response):
         """Verify that Haiku costs are tracked with Haiku pricing."""
         from profile.relevance_scorer import score_relevance
@@ -303,7 +303,7 @@ class TestParseRelevance:
         result = _parse_relevance(raw)
         # Should return defaults without crashing
         assert result["score"] == 5
-        assert result["priority"] == "read"
+        assert result["priority"] == "skim"  # score 5 → deterministic priority mapping
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ class TestParseRelevance:
 # ---------------------------------------------------------------------------
 
 class TestTwoCallSeparation:
-    @patch("profile.relevance_scorer.anthropic.Anthropic")
+    @patch("profile.relevance_scorer._get_client")
     def test_raw_content_not_in_scoring_prompt(self, mock_anthropic_cls, profile_manager_with_data, mock_haiku_response):
         """Verify that raw content never appears in the relevance scoring call."""
         from profile.relevance_scorer import score_relevance

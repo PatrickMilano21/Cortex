@@ -18,10 +18,16 @@ import type {
   AgentApproveResponse,
   AgentExecuteResponse,
   AgentRejectResponse,
+  AgentProfileResponse,
+  AgentInsightsResponse,
+  EpisodicEventListResponse,
+  DomainMetricsResponse,
   ConversationListResponse,
   Conversation,
   MessageListResponse,
   ChatStatsResponse,
+  ExplorerResponse,
+  ExplorerRefineResponse,
 } from "@/lib/types";
 
 // --- Read hooks ---
@@ -108,6 +114,35 @@ async function dismissSuggestionFetcher(
 
 export function useDismissSuggestion() {
   return useSWRMutation("/api/suggestions/dismiss", dismissSuggestionFetcher);
+}
+
+// --- Brain / Intelligence hooks ---
+
+export function useAgentProfile() {
+  return useSWR<AgentProfileResponse>("/api/agent/profile", fetcher, {
+    dedupingInterval: 60000,
+  });
+}
+
+export function useAgentInsights() {
+  return useSWR<AgentInsightsResponse>("/api/agent/insights", fetcher, {
+    dedupingInterval: 60000,
+  });
+}
+
+export function useEpisodicEvents(type?: string, domain?: string) {
+  const params = new URLSearchParams();
+  if (type) params.set("type", type);
+  if (domain) params.set("domain", domain);
+  const qs = params.toString();
+  return useSWR<EpisodicEventListResponse>(
+    `/api/chat/events${qs ? `?${qs}` : ""}`,
+    fetcher,
+  );
+}
+
+export function useDomainMetrics() {
+  return useSWR<DomainMetricsResponse>("/api/brain/domain-metrics", fetcher);
 }
 
 // --- Agent 2 hooks ---
@@ -237,4 +272,28 @@ async function endConversationFetcher(
 
 export function useEndConversation() {
   return useSWRMutation("/api/chat/conversations/end", endConversationFetcher);
+}
+
+// --- Explorer hooks ---
+
+async function refineQuestionFetcher(
+  _key: string,
+  { arg }: { arg: { question: string } },
+): Promise<ExplorerRefineResponse> {
+  return postJSON<ExplorerRefineResponse>("/api/explorer/refine", arg);
+}
+
+export function useRefineQuestion() {
+  return useSWRMutation("/api/explorer/refine", refineQuestionFetcher);
+}
+
+async function generateDiagramFetcher(
+  _key: string,
+  { arg }: { arg: { question: string } },
+): Promise<ExplorerResponse> {
+  return postJSON<ExplorerResponse>("/api/explorer/generate", arg);
+}
+
+export function useGenerateDiagram() {
+  return useSWRMutation("/api/explorer/generate", generateDiagramFetcher);
 }

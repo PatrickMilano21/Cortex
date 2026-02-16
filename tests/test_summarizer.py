@@ -12,8 +12,8 @@ class TestParseResponse:
         assert "persistent memory" in result["summary"].lower()
         assert len(result["takeaways"]) == 4
         assert "persistent memory" in result["takeaways"][0].lower()
-        assert "#AI" in result["tags"]
-        assert "#Claude" in result["tags"]
+        assert "#ai" in result["tags"]
+        assert "#claude" in result["tags"]
         assert result["raw_response"] == mock_claude_response
 
     def test_empty_response(self):
@@ -31,7 +31,20 @@ class TestParseResponse:
     def test_tags_parsed_correctly(self):
         raw = "## Tags\n#AI #LLM #Research #DeepLearning"
         result = _parse_response(raw)
-        assert result["tags"] == ["#AI", "#LLM", "#Research", "#DeepLearning"]
+        assert result["tags"] == ["#ai", "#llm", "#research", "#dl"]
+
+    def test_tag_alias_normalization(self):
+        raw = "## Tags\n#ArtificialIntelligence #MachineLearning #LargeLanguageModels #Python"
+        result = _parse_response(raw)
+        assert "#ai" in result["tags"]
+        assert "#ml" in result["tags"]
+        assert "#llm" in result["tags"]
+        assert "#python" in result["tags"]
+
+    def test_tag_deduplication(self):
+        raw = "## Tags\n#AI #ai #Ai"
+        result = _parse_response(raw)
+        assert result["tags"] == ["#ai"]
 
 
 class TestSummarizeContentGuardrails:

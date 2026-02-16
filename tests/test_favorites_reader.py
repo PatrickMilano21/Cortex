@@ -53,3 +53,19 @@ class TestReadFavoritesFile:
 
         items = read_favorites_file(f)
         assert items[0]["source"] == "my_links.txt"
+
+    def test_cleans_tracking_params(self, tmp_path):
+        f = tmp_path / "links.txt"
+        f.write_text("https://x.com/user/status/123?s=20\n")
+
+        items = read_favorites_file(f)
+        assert items[0]["url"] == "https://x.com/user/status/123"
+
+    def test_deduplicates_after_cleaning(self, tmp_path):
+        """URLs that differ only by tracking params should dedup."""
+        f = tmp_path / "links.txt"
+        f.write_text("https://x.com/status/1?s=20\nhttps://x.com/status/1\n")
+
+        items = read_favorites_file(f)
+        urls = [i["url"] for i in items if i["url"]]
+        assert len(urls) == 1

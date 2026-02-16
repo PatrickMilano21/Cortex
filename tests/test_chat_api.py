@@ -11,6 +11,25 @@ from data.database import DigestDatabase
 
 
 # ---------------------------------------------------------------------------
+# Async iterator helper for mocking async chat_stream
+# ---------------------------------------------------------------------------
+
+class _AsyncIterator:
+    """Wraps a list into an async iterator for mocking async for loops."""
+    def __init__(self, items):
+        self._iter = iter(items)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
+# ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
@@ -18,10 +37,13 @@ from data.database import DigestDatabase
 def test_db(tmp_path):
     """Create a temporary DigestDatabase and attach it to app.state."""
     db = DigestDatabase(tmp_path / "test_chat_api.db")
+    chat_db = DigestDatabase(tmp_path / "test_chat_api.db")  # Separate connection for async chat
     app.state.db = db
+    app.state.chat_db = chat_db
     app.state.profile_manager = None
     yield db
     db.close()
+    chat_db.close()
 
 
 @pytest.fixture
@@ -152,7 +174,7 @@ class TestEndConversation:
 class TestChatSSE:
     @patch("chat.engine.chat_stream")
     def test_chat_creates_conversation(self, mock_stream, client, test_db):
-        mock_stream.return_value = iter([
+        mock_stream.return_value = _AsyncIterator([
             {"type": "sources", "sources": []},
             {"type": "text", "content": "Hello!"},
             {"type": "done", "message": {
@@ -177,7 +199,7 @@ class TestChatSSE:
     def test_chat_uses_existing_conversation(self, mock_stream, client, test_db):
         cid = test_db.create_conversation("Existing Chat", "haiku")
 
-        mock_stream.return_value = iter([
+        mock_stream.return_value = _AsyncIterator([
             {"type": "sources", "sources": []},
             {"type": "done", "message": {
                 "id": 2, "role": "assistant", "content": "Response",
@@ -269,7 +291,7 @@ class TestChatSSEParsing:
     @patch("chat.engine.chat_stream")
     def test_sse_event_format(self, mock_stream, client, test_db):
         """Verify SSE events follow event: type\ndata: json\n\n format."""
-        mock_stream.return_value = iter([
+        mock_stream.return_value = _AsyncIterator([
             {"type": "sources", "sources": [{"index": 1, "type": "digest", "title": "Test"}]},
             {"type": "text", "content": "Hi!"},
             {"type": "done", "message": {"id": 1, "content": "Hi!"}},
@@ -319,7 +341,7 @@ class TestAutoEnd:
         mock_summary.usage.output_tokens = 50
         mock_get_client.return_value.messages.create.return_value = mock_summary
 
-        mock_stream.return_value = iter([
+        mock_stream.return_value = _AsyncIterator([
             {"type": "sources", "sources": []},
             {"type": "done", "message": {"id": 1, "content": "New chat!"}},
         ])
@@ -402,7 +424,7 @@ class TestMessageValidation:
     @patch("chat.engine.chat_stream")
     def test_valid_message_ok(self, mock_stream, client, test_db):
         """Normal message works fine."""
-        mock_stream.return_value = iter([
+        mock_stream.return_value = _AsyncIterator([
             {"type": "sources", "sources": []},
             {"type": "done", "message": {"id": 1, "content": "Ok"}},
         ])
@@ -428,7 +450,7 @@ class TestBudgetPreload:
         captured_tracker = {}
         def capture_stream(*args, **kwargs):
             captured_tracker["cost_tracker"] = kwargs.get("cost_tracker")
-            return iter([
+            return _AsyncIterator([
                 {"type": "sources", "sources": []},
                 {"type": "done", "message": {"id": 1, "content": "Ok"}},
             ])
@@ -463,7 +485,7 @@ class TestAutoEndStreaming:
         # Simulate it being in the streaming set
         _streaming_conversations.add(cid)
         try:
-            mock_stream.return_value = iter([
+            mock_stream.return_value = _AsyncIterator([
                 {"type": "sources", "sources": []},
                 {"type": "done", "message": {"id": 1, "content": "New!"}},
             ])

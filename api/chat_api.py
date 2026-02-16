@@ -6,6 +6,7 @@ Mounted at /api/chat/ in the main app.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Literal
 
@@ -110,16 +111,23 @@ def _db(request: Request) -> DigestDatabase:
     return request.app.state.db
 
 
+def _chat_db(request: Request) -> DigestDatabase:
+    """Separate DB connection for async chat (avoids Python 3.12 cache bug)."""
+    return request.app.state.chat_db
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
 @router.post("/chat")
-def chat(request: Request, body: ChatRequest):
-    """Stream a chat response via Server-Sent Events.
+async def chat(request: Request, body: ChatRequest):
+    """Stream a chat response via Server-Sent Events (async).
 
     If conversation_id is None, creates a new conversation.
     Auto-ends the previous conversation if starting a new one.
+    Uses separate chat_db connection for writes; main db for reads.
+    Detects client disconnect to stop streaming into the void.
 
     SSE events:
       - event: sources  data: {sources: [...]}
@@ -131,16 +139,19 @@ def chat(request: Request, body: ChatRequest):
     from chat.memory import end_conversation
 
     db = _db(request)
+    chat_db = _chat_db(request)
     pm = request.app.state.profile_manager
 
-    # Auto-end previous conversation if starting new one
+    # Auto-end previous conversation if starting new one (sync Haiku call → thread)
     if body.conversation_id is None:
         convs = db.list_conversations(limit=1)
         if (convs and convs[0]["message_count"] > 0
                 and not convs[0].get("summary")
                 and convs[0]["id"] not in _streaming_conversations):
             cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
-            end_conversation(convs[0]["id"], db, cost_tracker=cost_tracker)
+            await asyncio.to_thread(
+                end_conversation, convs[0]["id"], db, cost_tracker=cost_tracker,
+            )
 
     # Create or reuse conversation
     if body.conversation_id is not None:
@@ -150,21 +161,24 @@ def chat(request: Request, body: ChatRequest):
         conversation_id = body.conversation_id
     else:
         title = body.message[:80]
-        conversation_id = db.create_conversation(title, body.model)
+        conversation_id = chat_db.create_conversation(title, body.model)
 
     cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
     stats = db.get_chat_stats()
     cost_tracker.total_cost = stats.get("total_cost", 0.0)
 
-    def event_generator():
+    async def event_generator():
         _streaming_conversations.add(conversation_id)
         try:
-            for event in chat_stream(
-                conversation_id, body.message, db,
+            async for event in chat_stream(
+                conversation_id, body.message, chat_db,
                 profile_manager=pm,
                 model=body.model,
                 cost_tracker=cost_tracker,
             ):
+                # Client disconnect detection — stop streaming into the void
+                if await request.is_disconnected():
+                    break
                 event_type = event.get("type", "text")
                 data = json.dumps(event)
                 yield f"event: {event_type}\ndata: {data}\n\n"
@@ -231,8 +245,11 @@ def delete_conversation(request: Request, conversation_id: int):
 
 
 @router.post("/conversations/{conversation_id}/end", response_model=EndConversationResponse)
-def end_conversation_endpoint(request: Request, conversation_id: int):
-    """End a conversation and generate summary (if 4+ messages)."""
+async def end_conversation_endpoint(request: Request, conversation_id: int):
+    """End a conversation and generate summary (if 4+ messages).
+
+    Runs the sync Haiku summary call in a thread to avoid blocking.
+    """
     from chat.memory import end_conversation
 
     db = _db(request)
@@ -241,7 +258,9 @@ def end_conversation_endpoint(request: Request, conversation_id: int):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
-    summary = end_conversation(conversation_id, db, cost_tracker=cost_tracker)
+    summary = await asyncio.to_thread(
+        end_conversation, conversation_id, db, cost_tracker=cost_tracker,
+    )
 
     return EndConversationResponse(
         status="summarized" if summary else "ended",

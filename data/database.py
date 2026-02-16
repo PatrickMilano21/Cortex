@@ -3,7 +3,6 @@
 Stores every processed item with full-text search over titles, summaries,
 tags, and takeaways. Replaces manual browsing of output/ markdown files.
 """
-import hashlib
 import json
 import logging
 import re
@@ -11,6 +10,7 @@ import sqlite3
 from pathlib import Path
 
 from config import DB_PATH
+from ingest.url_utils import clean_url as _clean_url, url_hash as _url_hash
 
 logger = logging.getLogger(__name__)
 
@@ -68,23 +68,15 @@ END;
 """
 
 
-def _clean_url(url: str) -> str:
-    """Strip common tracking parameters before hashing."""
-    return re.sub(r'[?&]s=\d+$', '', url)
-
-
-def _url_hash(url: str) -> str:
-    """Compute SHA-256 hash (first 16 hex chars) of a normalized URL."""
-    return hashlib.sha256(_clean_url(url).encode()).hexdigest()[:16]
-
-
 class DigestDatabase:
     """SQLite database with FTS5 full-text search for digest items."""
 
     def __init__(self, db_path: str | Path = DB_PATH):
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(
+            str(self._db_path), check_same_thread=False, cached_statements=0,
+        )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -191,6 +183,17 @@ class DigestDatabase:
                 total_outcomes INTEGER DEFAULT 0,
                 last_outcome_at TEXT,
                 computed_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_curated_insights (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                insights TEXT NOT NULL DEFAULT '[]',
+                outcome_count_at_generation INTEGER NOT NULL DEFAULT 0,
+                patterns_hash TEXT NOT NULL DEFAULT '',
+                generation_cost_usd REAL DEFAULT 0.0,
+                input_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                generated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
         """)
 
@@ -480,6 +483,26 @@ class DigestDatabase:
         )
         self._conn.commit()
         return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Domain metrics
+    # ------------------------------------------------------------------
+
+    def get_domain_metrics(self) -> list[dict]:
+        """Per-domain computed metrics: item count, avg score, recent activity."""
+        rows = self._conn.execute("""
+            SELECT
+                d.value AS domain,
+                COUNT(DISTINCT i.id) AS item_count,
+                ROUND(AVG(i.relevance_score), 1) AS avg_score,
+                MAX(i.created_at) AS last_item_at
+            FROM items i, json_each(i.relevance_domains) d
+            WHERE i.relevance_domains IS NOT NULL
+              AND i.relevance_domains != '[]'
+            GROUP BY d.value
+            ORDER BY item_count DESC
+        """).fetchall()
+        return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Topic suggestions
@@ -818,6 +841,71 @@ class DigestDatabase:
         self._conn.commit()
 
     # ------------------------------------------------------------------
+    # Agent 2: Curated Insights (Layer 3)
+    # ------------------------------------------------------------------
+
+    def get_curated_insights(self) -> dict | None:
+        """Get the current curated insights (single row).
+
+        Returns dict with 'insights' (list of dicts), metadata fields,
+        or None if no insights have been generated yet.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM agent_curated_insights WHERE id = 1"
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        val = d.get("insights")
+        if isinstance(val, str):
+            try:
+                d["insights"] = json.loads(val)
+            except (json.JSONDecodeError, TypeError):
+                d["insights"] = []
+        return d
+
+    def save_curated_insights(
+        self,
+        insights: list[dict],
+        outcome_count: int,
+        patterns_hash: str,
+        cost_usd: float = 0.0,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        """Upsert curated insights (single row, id=1)."""
+        self._conn.execute(
+            """INSERT INTO agent_curated_insights
+                   (id, insights, outcome_count_at_generation, patterns_hash,
+                    generation_cost_usd, input_tokens, output_tokens,
+                    generated_at)
+               VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(id) DO UPDATE SET
+                   insights = excluded.insights,
+                   outcome_count_at_generation = excluded.outcome_count_at_generation,
+                   patterns_hash = excluded.patterns_hash,
+                   generation_cost_usd = excluded.generation_cost_usd,
+                   input_tokens = excluded.input_tokens,
+                   output_tokens = excluded.output_tokens,
+                   generated_at = excluded.generated_at""",
+            (json.dumps(insights), outcome_count, patterns_hash,
+             cost_usd, input_tokens, output_tokens),
+        )
+        self._conn.commit()
+
+    def get_insights_generation_state(self) -> dict | None:
+        """Lightweight check: returns only generation metadata (no JSON parsing).
+
+        Returns dict with 'outcome_count_at_generation' and 'patterns_hash',
+        or None if no insights exist.
+        """
+        row = self._conn.execute(
+            "SELECT outcome_count_at_generation, patterns_hash "
+            "FROM agent_curated_insights WHERE id = 1"
+        ).fetchone()
+        return dict(row) if row else None
+
+    # ------------------------------------------------------------------
     # Chat: Conversations (Layer 1)
     # ------------------------------------------------------------------
 
@@ -952,6 +1040,23 @@ class DigestDatabase:
         )
         self._conn.commit()
         return cursor.lastrowid
+
+    def delete_message(self, message_id: int) -> bool:
+        """Delete a single chat message and decrement the conversation's message_count."""
+        row = self._conn.execute(
+            "SELECT conversation_id FROM chat_messages WHERE id = ?", (message_id,),
+        ).fetchone()
+        if not row:
+            return False
+        self._conn.execute("DELETE FROM chat_messages WHERE id = ?", (message_id,))
+        self._conn.execute(
+            """UPDATE chat_conversations
+               SET message_count = MAX(message_count - 1, 0), updated_at = datetime('now')
+               WHERE id = ?""",
+            (row["conversation_id"],),
+        )
+        self._conn.commit()
+        return True
 
     def get_conversation_messages(
         self, conversation_id: int, limit: int = 20,

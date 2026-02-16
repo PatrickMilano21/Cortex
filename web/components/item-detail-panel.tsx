@@ -22,7 +22,7 @@ import { ScoreBadge } from "@/components/score-badge";
 import { PriorityBadge } from "@/components/priority-badge";
 import { TypeBadge } from "@/components/type-badge";
 import { SendToAgentDialog } from "@/components/send-to-agent-dialog";
-import { ExternalLink, Trash2, ChevronDown, Sparkles, Bot, MessageSquare } from "lucide-react";
+import { ExternalLink, Trash2, ChevronDown, Sparkles, Bot, MessageSquare, Network } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 interface ItemDetailPanelProps {
@@ -139,7 +139,7 @@ export function ItemDetailPanel({ itemId, open, onClose, onDeleted }: ItemDetail
                         {item.project_connections.map((conn, i) => (
                           <div key={i} className="rounded-md border p-2 text-sm">
                             <span className="font-medium">{conn.project}</span>
-                            <p className="text-xs text-muted-foreground">{conn.relevance}</p>
+                            <p className="text-xs text-muted-foreground">{conn.suggestion}</p>
                           </div>
                         ))}
                       </div>
@@ -219,6 +219,19 @@ export function ItemDetailPanel({ itemId, open, onClose, onDeleted }: ItemDetail
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
                     Ask about this
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-1"
+                    onClick={() => {
+                      const query = `How does "${item.title}" relate to my system architecture?`;
+                      router.push(`/dashboard/explorer?q=${encodeURIComponent(query)}`);
+                      onClose();
+                    }}
+                  >
+                    <Network className="h-3.5 w-3.5" />
+                    Explore this
                   </Button>
                   <Button
                     variant="outline"

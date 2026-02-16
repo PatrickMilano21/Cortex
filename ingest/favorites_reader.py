@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from ingest.url_utils import clean_url
 
 
 def read_favorites_file(filepath: Path) -> list[dict]:
@@ -16,13 +17,14 @@ def read_favorites_file(filepath: Path) -> list[dict]:
             urls = url_pattern.findall(line)
             if urls:
                 for url in urls:
-                    if url not in seen_urls:
+                    cleaned = clean_url(url)
+                    if cleaned not in seen_urls:
                         items.append({
                             "source": str(filepath.name),
                             "raw": line,
-                            "url": url,
+                            "url": cleaned,
                         })
-                        seen_urls.add(url)
+                        seen_urls.add(cleaned)
             else:
                 items.append({
                     "source": str(filepath.name),

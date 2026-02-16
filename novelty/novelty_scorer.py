@@ -8,12 +8,20 @@ Security: follows two-call separation. This module only sees the sanitized
 summary + profile interest tags, never the raw extracted content.
 """
 import json
+import logging
 import math
 import re
 
 import anthropic
 
-from config import ANTHROPIC_API_KEY, HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
+from chat._client import get_client as _get_client
+
+logger = logging.getLogger(__name__)
+
+# Cache for recent item embeddings to avoid re-embedding 50 summaries per call
+_item_vecs_cache: dict = {"count": -1, "vecs": None}
+
+from config import HAIKU_MODEL, HAIKU_COST_PER_M_INPUT, HAIKU_COST_PER_M_OUTPUT
 from data.database import DigestDatabase
 from summarize.cost_tracker import CostTracker
 
@@ -77,20 +85,25 @@ def compute_semantic_novelty(
     except Exception:
         return 0.5
 
-    # Get recent items' summaries and compute distances
-    recent_items = db.list_items(limit=50)
-    if not recent_items:
-        return 1.0
+    # Get recent items' summaries and compute distances (cached by DB count)
+    current_count = db.count()
+    if _item_vecs_cache["count"] == current_count and _item_vecs_cache["vecs"] is not None:
+        item_vecs = _item_vecs_cache["vecs"]
+    else:
+        recent_items = db.list_items(limit=50)
+        if not recent_items:
+            return 1.0
 
-    # Batch embed all summaries at once for efficiency
-    summaries = [item.get("summary", "") for item in recent_items if item.get("summary")]
-    if not summaries:
-        return 1.0
+        summaries = [item.get("summary", "") for item in recent_items if item.get("summary")]
+        if not summaries:
+            return 1.0
 
-    try:
-        item_vecs = embed_fn(summaries)
-    except Exception:
-        return 0.5
+        try:
+            item_vecs = embed_fn(summaries)
+        except Exception:
+            return 0.5
+        _item_vecs_cache["count"] = current_count
+        _item_vecs_cache["vecs"] = item_vecs
 
     min_distance = 1.0
     for vec_data in item_vecs:
@@ -142,23 +155,31 @@ Tags: {tags}
 
 Algorithmic novelty signal: {alg_novelty:.2f}/1.00
 
-Score this content's novelty on a scale of 1-10:
-- 1-3: Familiar territory, covers topics the user already tracks
-- 4-6: New angles on known topics, or mildly adjacent areas
-- 7-8: Meaningfully new area the user should consider tracking
-- 9-10: Entirely new strategic domain that could reshape the user's interests
+SCORING RUBRIC:
+- 1-3: Familiar territory, covers topics the user already tracks closely
+- 4-5: Familiar topic but a meaningfully new angle, method, or data point within it
+- 6-7: Adjacent area the user doesn't currently track but connects to existing interests
+- 8-9: Genuinely new domain that could expand the user's knowledge map
+- 10: Entirely new strategic domain with no overlap to current interests
+
+CALIBRATION:
+- Another article about RAG pipelines for someone who tracks AI engineering → 2 (familiar)
+- RL-based reasoning (new method) for someone who tracks LLMs but not RL training → 5 (new angle on known topic)
+- Robotics control systems for someone focused on software AI → 7 (adjacent new area)
+- Biotech drug discovery for someone in finance/AI → 8 (genuinely new domain)
 
 Respond in exactly this format:
 Novelty: [number 1-10]
 New Topics: [comma-separated list of genuinely new topics, or "none"]
-Why It Matters: [1-2 sentences explaining what's new and why the user should care]
+Why It Matters: [1-2 sentences: name what's specifically new and what it could change for the user. Not "this is a new area" — say what the user hasn't seen before and why it's worth tracking.]
 
 RULES FOR New Topics:
 - Only suggest topics if the novelty score is 5 or higher. For scores 1-4, ALWAYS respond with "none".
-- Topics must be broad, durable interest areas the user might follow for months (e.g., "Robotics", "Edge Computing", "Biotech", "Rust Programming").
+- Topics should be specific enough to be useful but broad enough to recur. Think "category you'd create a folder for."
+- Good: "Pure RL Training", "Synthetic Data Generation", "On-Device LLMs", "Volatility Surface Modeling"
+- Bad: "AI Research" (too broad — covers everything), "DeepSeek-R1" (too narrow — one paper), "Reasoning Emergence" (too vague — what does tracking this mean?), "Software Development" (too generic)
 - Do NOT suggest sub-topics of things the user already tracks. If the user tracks AI agents, don't suggest "Agent Memory Systems" — that's already covered.
-- Do NOT suggest generic/obvious topics like "GitHub", "Open Source", or "Software Development".
-- Maximum 2 topics per item. Only suggest topics that are genuinely worth adding to the user's radar."""
+- Maximum 2 topics per item."""
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +286,7 @@ def score_novelty(
             "reason": "",
         }
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = _get_client()
 
     try:
         response = client.messages.create(
@@ -284,12 +305,12 @@ def score_novelty(
                 input_price=HAIKU_COST_PER_M_INPUT,
                 output_price=HAIKU_COST_PER_M_OUTPUT,
             )
-            print(f"  Novelty: {response.usage.input_tokens:,} in / {response.usage.output_tokens:,} out | Cost: ${item_cost:.4f}")
+            logger.info("Novelty: %s in / %s out | Cost: $%.4f", f"{response.usage.input_tokens:,}", f"{response.usage.output_tokens:,}", item_cost)
 
         return _parse_novelty(raw)
 
     except Exception as e:
-        print(f"  Novelty scoring error: {e}")
+        logger.error("Novelty scoring error: %s", e)
         # Fall back to algorithmic score
         return {
             "score": max(1, round(alg_novelty * 10)),

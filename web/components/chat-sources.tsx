@@ -4,23 +4,25 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatSource } from "@/lib/types";
-import { ChevronDown, Database, User, MessageSquare } from "lucide-react";
+import { ChevronDown, Database, User, MessageSquare, Brain } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface ChatSourcesProps {
   sources: ChatSource[];
 }
 
-const typeIcons = {
+const typeIcons: Record<string, typeof Database> = {
   digest: Database,
   profile: User,
   conversation: MessageSquare,
+  episodic: Brain,
 };
 
-const typeColors = {
+const typeColors: Record<string, string> = {
   digest: "bg-blue-500/20 text-blue-400 border-blue-500/30",
   profile: "bg-green-500/20 text-green-400 border-green-500/30",
   conversation: "bg-purple-500/20 text-purple-400 border-purple-500/30",
+  episodic: "bg-amber-500/20 text-amber-400 border-amber-500/30",
 };
 
 export function ChatSources({ sources }: ChatSourcesProps) {

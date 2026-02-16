@@ -18,14 +18,14 @@ def classify_item(item: dict) -> str:
     parsed = urlparse(url)
     domain = parsed.netloc.lower().replace("www.", "")
 
-    # Check for video platforms
+    # Check for video platforms (exact or subdomain match, not substring)
     for vd in VIDEO_DOMAINS:
-        if vd in domain:
+        if domain == vd or domain.endswith("." + vd):
             return ContentType.VIDEO
 
     # Check for tweets (x.com or twitter.com)
     for td in TWEET_DOMAINS:
-        if td in domain:
+        if domain == td or domain.endswith("." + td):
             # Could be a tweet with video, link, or just text
             # We'll treat all tweets as TWEET type and resolve during extraction
             return ContentType.TWEET

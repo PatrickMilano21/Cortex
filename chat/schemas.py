@@ -111,6 +111,7 @@ class RetrievalConfig(BaseModel):
     n_digest: int = 5
     n_profile: int = 5
     n_conversations: int = 3
+    n_episodic: int = 3
     conversation_window: int = 20
 
 

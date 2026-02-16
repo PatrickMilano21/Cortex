@@ -15,9 +15,9 @@ import { ChatSources } from "@/components/chat-sources";
 import { ConversationSidebar } from "@/components/conversation-sidebar";
 import { ModelToggle } from "@/components/model-toggle";
 import { Button } from "@/components/ui/button";
+import { API_BASE } from "@/lib/api";
 import { PlusCircle, StopCircle, X } from "lucide-react";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { toast } from "sonner";
 
 export default function ChatPage() {
   const searchParams = useSearchParams();
@@ -146,6 +146,7 @@ export default function ChatPage() {
         setMessages([]);
       }
       mutateConversations();
+      toast.info("Conversation deleted");
     },
     [conversationId, deleteConversation, setMessages, mutateConversations, abort],
   );

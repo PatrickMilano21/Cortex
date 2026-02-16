@@ -192,7 +192,7 @@ class TestScoreNovelty:
         mock_response.usage.output_tokens = 50
         return mock_response
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_high_novelty_fires_haiku(self, mock_anthropic_cls, db):
         """High algorithmic novelty (>= 0.3) → Haiku call fires."""
         mock_client = MagicMock()
@@ -213,7 +213,7 @@ class TestScoreNovelty:
         assert result["score"] == 2  # round(0.2 * 10)
         assert result["new_topics"] == []
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_haiku_complete_response(self, mock_anthropic_cls, db):
         """Haiku returns complete response → all fields parsed correctly."""
         mock_client = MagicMock()
@@ -227,7 +227,7 @@ class TestScoreNovelty:
         assert result["new_topics"] == ["quantum computing", "post-quantum crypto"]
         assert "Entirely new domain" in result["reason"]
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_haiku_malformed_response(self, mock_anthropic_cls, db):
         """Haiku returns malformed response → safe defaults."""
         mock_client = MagicMock()
@@ -242,7 +242,7 @@ class TestScoreNovelty:
         assert result["score"] == 0
         assert result["new_topics"] == []
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_haiku_api_error_fallback(self, mock_anthropic_cls, db):
         """Haiku API error → falls back to algorithmic score."""
         mock_client = MagicMock()
@@ -255,7 +255,7 @@ class TestScoreNovelty:
         assert result["score"] == 6  # round(0.6 * 10)
         assert result["new_topics"] == []
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_cost_tracked(self, mock_anthropic_cls, db):
         """Cost is tracked with Haiku pricing."""
         mock_client = MagicMock()
@@ -285,7 +285,7 @@ class TestScoreNovelty:
         assert result["score"] == 7  # round(0.7 * 10)
         assert result["new_topics"] == []
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_profile_manager_none(self, mock_anthropic_cls, db):
         """Profile manager is None → still works (empty interests)."""
         mock_client = MagicMock()
@@ -297,7 +297,7 @@ class TestScoreNovelty:
 
         assert result["score"] == 8  # From mock response
 
-    @patch("novelty.novelty_scorer.anthropic.Anthropic")
+    @patch("novelty.novelty_scorer._get_client")
     def test_new_topics_none(self, mock_anthropic_cls, db):
         """'none' in new topics → empty list."""
         mock_client = MagicMock()

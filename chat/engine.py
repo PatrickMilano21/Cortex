@@ -10,11 +10,12 @@ Prompt assembly order:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Generator
+from typing import AsyncGenerator
 
 import anthropic
 
@@ -24,17 +25,13 @@ from config import (
     COST_PER_M_INPUT_TOKENS, COST_PER_M_OUTPUT_TOKENS,
     CHAT_PROCEDURAL_PATH,
 )
-from chat._client import get_client as _get_chat_client
+from chat._client import get_async_client
 from chat.schemas import ProceduralConfig, ChatSource
 from chat.retriever import retrieve_sources, format_sources_for_prompt
 from data.database import DigestDatabase
 from summarize.cost_tracker import CostTracker
 
 logger = logging.getLogger(__name__)
-
-def _get_client() -> anthropic.Anthropic:
-    """Get the shared Anthropic client (delegates to chat._client)."""
-    return _get_chat_client()
 
 
 # Config caching by file mtime
@@ -131,15 +128,18 @@ def _build_messages(
     return messages
 
 
-def chat_stream(
+async def chat_stream(
     conversation_id: int,
     user_message: str,
     db: DigestDatabase,
     profile_manager=None,
     model: str = "haiku",
     cost_tracker: CostTracker | None = None,
-) -> Generator[dict, None, None]:
+) -> AsyncGenerator[dict, None]:
     """Stream a chat response, yielding events.
+
+    Async generator — uses AsyncAnthropic for streaming, freeing threads
+    between token chunks. DB writes use asyncio.to_thread().
 
     Yields dicts with keys:
       - {"type": "sources", "sources": [...]}  (before streaming starts)
@@ -153,24 +153,31 @@ def chat_stream(
         return
 
     # Pre-stream setup wrapped in try/except
+    user_msg_id = None
     try:
         config = _load_procedural_config()
         rc = config.retrieval_config
 
-        # 1. Save user message
-        user_msg_id = db.save_message(conversation_id, "user", user_message)
+        # 1. Save user message (DB write → thread)
+        user_msg_id = await asyncio.to_thread(
+            db.save_message, conversation_id, "user", user_message,
+        )
 
-        # 2. Retrieve sources
-        sources = retrieve_sources(
+        # 2. Retrieve sources (profile search makes blocking OpenAI embed call)
+        sources = await asyncio.to_thread(
+            retrieve_sources,
             query=user_message,
             db=db,
             profile_manager=profile_manager,
             n_digest=rc.n_digest,
             n_profile=rc.n_profile,
             n_conversations=rc.n_conversations,
+            n_episodic=rc.n_episodic,
         )
         sources_text = format_sources_for_prompt(sources)
     except Exception as e:
+        if user_msg_id:
+            await asyncio.to_thread(db.delete_message, user_msg_id)
         yield {"type": "error", "error": f"Setup error: {e}"}
         return
 
@@ -188,7 +195,7 @@ def chat_stream(
         except Exception:
             pass
 
-    # 4. Get conversation history
+    # 4. Get conversation history (sub-ms read)
     history = db.get_conversation_messages(
         conversation_id, limit=rc.conversation_window,
     )
@@ -221,8 +228,8 @@ def chat_stream(
         yield {"type": "error", "error": f"Prompt too large (~{estimated_tokens} tokens). Try a shorter message or start a new conversation."}
         return
 
-    # 7. Stream response
-    client = _get_client()
+    # 7. Stream response (async — frees thread between token chunks)
+    client = get_async_client()
     response_parts: list[str] = []
     input_tokens = 0
     output_tokens = 0
@@ -230,18 +237,18 @@ def chat_stream(
     stream_error = False
 
     try:
-        with client.messages.stream(
+        async with client.messages.stream(
             model=model_id,
-            max_tokens=4096,
+            max_tokens=8192,
             system=[{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
             messages=messages,
         ) as stream:
-            for text in stream.text_stream:
+            async for text in stream.text_stream:
                 response_parts.append(text)
                 yield {"type": "text", "content": text}
 
             # Get final message for token counts + stop reason
-            final = stream.get_final_message()
+            final = await stream.get_final_message()
             input_tokens = final.usage.input_tokens
             output_tokens = final.usage.output_tokens
             stop_reason = final.stop_reason
@@ -279,19 +286,18 @@ def chat_stream(
         cost = 0.0
 
     if stream_error:
+        if user_msg_id:
+            await asyncio.to_thread(db.delete_message, user_msg_id)
         return
 
     full_response = "".join(response_parts)
 
-    # 9. Save assistant message
+    # 9. Save assistant message (DB write → thread)
     sources_for_db = [s.model_dump() for s in sources]
-    assistant_msg_id = db.save_message(
+    assistant_msg_id = await asyncio.to_thread(
+        db.save_message,
         conversation_id, "assistant", full_response,
-        sources_used=sources_for_db,
-        model_used=model,
-        cost_usd=cost,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
+        sources_for_db, model, cost, input_tokens, output_tokens,
     )
 
     # 9b. Evaluate response quality
@@ -316,7 +322,7 @@ def chat_stream(
     }
 
 
-def chat_sync(
+async def chat_sync(
     conversation_id: int,
     user_message: str,
     db: DigestDatabase,
@@ -324,13 +330,13 @@ def chat_sync(
     model: str = "haiku",
     cost_tracker: CostTracker | None = None,
 ) -> dict:
-    """Non-streaming chat — collects all events and returns the final message.
+    """Non-streaming chat — collects all events from the async stream.
 
     Returns dict with keys: sources, message, error (if any).
     """
     result = {"sources": [], "message": None, "error": None}
 
-    for event in chat_stream(
+    async for event in chat_stream(
         conversation_id, user_message, db,
         profile_manager=profile_manager,
         model=model,

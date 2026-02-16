@@ -52,7 +52,7 @@ export function DigestTable({ data, onRowClick }: DigestTableProps) {
             table.getRowModel().rows.map((row) => (
               <TableRow
                 key={row.id}
-                className="cursor-pointer"
+                className={`cursor-pointer ${row.original.relevance_score >= 8 ? "bg-emerald-500/[0.03]" : ""}`}
                 onClick={() => onRowClick(row.original)}
               >
                 {row.getVisibleCells().map((cell) => (

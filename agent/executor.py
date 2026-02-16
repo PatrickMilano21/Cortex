@@ -24,7 +24,12 @@ def execute_suggestion(suggestion: dict, db: DigestDatabase) -> dict:
         db.update_suggestion_status(suggestion["id"], "failed")
         return {"status": "failed", "error": "Missing target_path or proposed_content"}
 
-    target = STAGING_ROOT / target_path
+    target = (STAGING_ROOT / target_path).resolve()
+    # Guard: resolved path must stay within STAGING_ROOT
+    if not str(target).startswith(str(STAGING_ROOT.resolve())):
+        db.update_suggestion_status(suggestion["id"], "failed")
+        return {"status": "failed", "error": "Invalid target_path — escapes staging folder"}
+
     target.parent.mkdir(parents=True, exist_ok=True)
 
     today = datetime.now().strftime("%Y-%m-%d")

@@ -17,6 +17,7 @@ import {
 import {
   Check, X, Play, Pencil, ChevronDown, ExternalLink, Loader2, FileText, MessageSquare,
 } from "lucide-react";
+import { toast } from "sonner";
 import type { AgentSuggestion } from "@/lib/types";
 
 interface AgentSuggestionCardProps {
@@ -54,12 +55,14 @@ export function AgentSuggestionCard({ suggestion, onMutated }: AgentSuggestionCa
 
   const handleApprove = async () => {
     await approve({ id: suggestion.id });
+    toast.success("Suggestion approved");
     onMutated();
   };
 
   const handleReject = async () => {
     await reject({ id: suggestion.id, reason: rejectReason || undefined });
     setShowRejectInput(false);
+    toast.info("Suggestion rejected");
     onMutated();
   };
 
@@ -68,16 +71,20 @@ export function AgentSuggestionCard({ suggestion, onMutated }: AgentSuggestionCa
       const res = await execute({ id: suggestion.id });
       if (res) {
         setExecuteResult(`${res.action} at ${res.staging_path}`);
+        toast.success(`Executed: ${res.action}`);
       }
       onMutated();
     } catch (err) {
-      setExecuteResult(`Error: ${(err as Error).message}`);
+      const msg = (err as Error).message;
+      setExecuteResult(`Error: ${msg}`);
+      toast.error(`Execute failed: ${msg}`);
     }
   };
 
   const handleSaveEdit = async () => {
     await edit({ id: suggestion.id, proposed_content: editedContent });
     setEditMode(false);
+    toast.success("Content updated");
     onMutated();
   };
 

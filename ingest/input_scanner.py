@@ -1,8 +1,9 @@
 """Scan input/ directory and collect items from all supported file types."""
-import hashlib
-import re
+import logging
 import shutil
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from config import PROJECT_DIR
 from ingest.word_reader import read_word_doc
@@ -45,15 +46,15 @@ def collect_all_items(input_dir: Path = INPUT_DIR) -> list[dict]:
         ext = filepath.suffix.lower()
         reader = READERS.get(ext)
         if reader is None:
-            print(f"  Skipping {filepath.name} (unsupported format)")
+            logger.debug("Skipping %s (unsupported format)", filepath.name)
             continue
 
         try:
             file_items = reader(filepath)
             items.extend(file_items)
-            print(f"  Reading {filepath.name}... {len(file_items)} item(s)")
+            logger.info("Reading %s... %d item(s)", filepath.name, len(file_items))
         except Exception as e:
-            print(f"  {filepath.name}: error reading ({e})")
+            logger.error("%s: error reading (%s)", filepath.name, e)
 
     return items
 
@@ -118,11 +119,4 @@ def mark_as_processed(url: str, processed_file: Path = PROCESSED_LOG) -> None:
         f.write(f"{url_hash}  # {url}\n")
 
 
-def _clean_url(url: str) -> str:
-    """Strip common tracking parameters before hashing."""
-    return re.sub(r'[?&]s=\d+$', '', url)
-
-
-def _url_hash(url: str) -> str:
-    """Compute a 16-char hex hash of a normalized URL for dedup."""
-    return hashlib.sha256(_clean_url(url).encode()).hexdigest()[:16]
+from ingest.url_utils import clean_url as _clean_url, url_hash as _url_hash

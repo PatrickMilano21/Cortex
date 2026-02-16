@@ -83,7 +83,7 @@ def _insert_suggestion(db: DigestDatabase, item_id: int, **overrides) -> int:
 # ===========================================================================
 
 class TestSuggest:
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_suggest_creates_suggestion(self, mock_anthropic, client, test_db):
         """POST /suggest generates a suggestion for the given item."""
         item_id = _insert_item(test_db, relevance_score=8)
@@ -109,7 +109,7 @@ class TestSuggest:
         assert data["suggestion"]["title"] == "Update capex thesis"
         assert data["existing"] is False
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_suggest_with_instructions(self, mock_anthropic, client, test_db):
         """Instructions are passed to Haiku prompt and stored in DB."""
         item_id = _insert_item(test_db, relevance_score=8)
@@ -142,7 +142,7 @@ class TestSuggest:
         prompt_text = call_args.kwargs["messages"][0]["content"]
         assert "Focus on engineering patterns" in prompt_text
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_suggest_idempotency_returns_existing(self, mock_anthropic, client, test_db):
         """If item already has a pending suggestion, return it."""
         item_id = _insert_item(test_db, relevance_score=8)
@@ -162,7 +162,7 @@ class TestSuggest:
         resp = client.post("/api/agent/suggest", json={"item_id": 9999})
         assert resp.status_code == 404
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_suggest_haiku_skip(self, mock_anthropic, client, test_db):
         """When Haiku says skip, return skipped status."""
         item_id = _insert_item(test_db, relevance_score=8)
@@ -180,7 +180,7 @@ class TestSuggest:
         assert data["status"] == "skipped"
         assert data["suggestion"] is None
 
-    @patch("agent.suggester.anthropic.Anthropic")
+    @patch("agent.suggester._get_client")
     def test_suggest_allows_after_rejected(self, mock_anthropic, client, test_db):
         """If existing suggestion is rejected, allow generating a new one."""
         item_id = _insert_item(test_db, relevance_score=8)
@@ -225,8 +225,8 @@ class TestScan:
         assert resp.status_code == 200
         assert resp.json()["items_scanned"] == 0
 
-    @patch("agent.suggester.anthropic")
-    def test_scan_generates_suggestions(self, mock_anthropic, client, test_db):
+    @patch("agent.suggester._get_client")
+    def test_scan_generates_suggestions(self, mock_get_client, client, test_db):
         _insert_item(test_db, relevance_score=8)
 
         mock_response = MagicMock()
@@ -241,7 +241,7 @@ class TestScan:
             "evidence": "Earnings data",
         }))]
         mock_response.usage = MagicMock(input_tokens=150, output_tokens=80)
-        mock_anthropic.Anthropic.return_value.messages.create.return_value = mock_response
+        mock_get_client.return_value.messages.create.return_value = mock_response
 
         resp = client.post("/api/agent/scan")
         assert resp.status_code == 200
@@ -250,8 +250,8 @@ class TestScan:
         assert data["suggestions_generated"] == 1
         assert data["suggestions"][0]["title"] == "Update capex thesis"
 
-    @patch("agent.suggester.anthropic")
-    def test_scan_skips_already_processed(self, mock_anthropic, client, test_db):
+    @patch("agent.suggester._get_client")
+    def test_scan_skips_already_processed(self, mock_get_client, client, test_db):
         """Items with existing suggestions should not be re-scanned."""
         item_id = _insert_item(test_db, relevance_score=8)
         _insert_suggestion(test_db, item_id)
@@ -637,3 +637,64 @@ class TestPreferenceProfile:
         data = resp.json()
         assert data["total_outcomes"] == 2
         assert "update_thesis" in data["acceptance_stats"]
+
+
+# ===========================================================================
+# TestInsights (Layer 3 API)
+# ===========================================================================
+
+class TestInsights:
+    def test_get_empty(self, client, test_db):
+        resp = client.get("/api/agent/insights")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["insights"] == []
+        assert data["outcome_count_at_generation"] == 0
+
+    def test_get_with_data(self, client, test_db):
+        test_db.save_curated_insights(
+            insights=[
+                {"category": "preference", "text": "Prefers trading updates",
+                 "confidence": "high", "supporting_evidence": "9/10"},
+            ],
+            outcome_count=20, patterns_hash="abc123",
+            cost_usd=0.005, input_tokens=1500, output_tokens=400,
+        )
+        resp = client.get("/api/agent/insights")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["insights"]) == 1
+        assert data["insights"][0]["text"] == "Prefers trading updates"
+        assert data["outcome_count_at_generation"] == 20
+        assert data["generation_cost_usd"] == 0.005
+        assert data["generated_at"] is not None
+
+    @patch("agent.memory._get_client")
+    @patch("agent.memory._export_insights_markdown")
+    def test_refresh_generates(self, mock_export, mock_anthropic, client, test_db):
+        """POST /insights/refresh generates insights when profile exists."""
+        # Need a preference profile
+        test_db.update_preference_profile(
+            acceptance_stats={"update_doc": {"accepted": 5, "rejected": 1, "rate": 0.83}},
+            domain_stats={}, patterns={}, total_outcomes=6,
+        )
+
+        mock_response = MagicMock()
+        mock_response.content = [MagicMock(text=json.dumps([
+            {"category": "preference", "text": "Test insight",
+             "confidence": "medium", "supporting_evidence": "test"},
+        ]))]
+        mock_response.usage = MagicMock(input_tokens=1500, output_tokens=300)
+        mock_anthropic.return_value.messages.create.return_value = mock_response
+
+        resp = client.post("/api/agent/insights/refresh")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "generated"
+        assert data["insight_count"] == 1
+
+    def test_refresh_no_profile_returns_skipped(self, client, test_db):
+        resp = client.post("/api/agent/insights/refresh")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "skipped"

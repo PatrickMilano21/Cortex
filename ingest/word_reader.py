@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from docx import Document
+from ingest.url_utils import clean_url
 
 
 def read_word_doc(filepath: Path) -> list[dict]:
@@ -17,7 +18,7 @@ def read_word_doc(filepath: Path) -> list[dict]:
                 items.append({
                     "source": str(filepath.name),
                     "raw": url,
-                    "url": re.sub(r'[?&]s=\d+$', '', url),
+                    "url": clean_url(url),
                 })
 
     # Also scan paragraph text for any URLs not captured as hyperlinks
@@ -29,7 +30,7 @@ def read_word_doc(filepath: Path) -> list[dict]:
         urls = url_pattern.findall(text)
         if urls:
             for url in urls:
-                clean = re.sub(r'[?&]s=\d+$', '', url)
+                clean = clean_url(url)
                 if clean not in seen_urls:
                     items.append({
                         "source": str(filepath.name),

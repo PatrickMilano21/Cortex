@@ -4,6 +4,9 @@ Stores SHA-256 hashes in a JSON file. On each scan, compares current
 file hashes against stored hashes to identify new, modified, and deleted files.
 """
 import hashlib
+import logging
+
+logger = logging.getLogger(__name__)
 import json
 import os
 import tempfile
@@ -24,7 +27,7 @@ class FileWatcher:
                 raw = self._store_path.read_text(encoding="utf-8")
                 return json.loads(raw) if raw.strip() else {}
             except (json.JSONDecodeError, ValueError):
-                print(f"  Warning: corrupted hash store at {self._store_path}, starting fresh")
+                logger.warning("Corrupted hash store at %s, starting fresh", self._store_path)
                 return {}
         return {}
 

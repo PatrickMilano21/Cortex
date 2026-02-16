@@ -115,6 +115,20 @@ class ProfileResponse(BaseModel):
     total_outcomes: int = 0
 
 
+class InsightsResponse(BaseModel):
+    insights: list[dict] = []
+    outcome_count_at_generation: int = 0
+    patterns_hash: str = ""
+    generation_cost_usd: float = 0.0
+    generated_at: str | None = None
+
+
+class RefreshInsightsResponse(BaseModel):
+    status: str
+    insight_count: int = 0
+    cost_usd: float = 0.0
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -377,4 +391,51 @@ def preference_profile(request: Request):
         domain_stats=profile.get("domain_stats", {}),
         patterns=profile.get("patterns", {}),
         total_outcomes=profile.get("total_outcomes", 0),
+    )
+
+
+@router.get("/insights", response_model=InsightsResponse)
+def get_insights(request: Request):
+    """Get current curated insights (Layer 3).
+
+    Returns empty response if no insights have been generated yet.
+    """
+    db = _db(request)
+    curated = db.get_curated_insights()
+    if not curated:
+        return InsightsResponse()
+    return InsightsResponse(
+        insights=curated.get("insights", []),
+        outcome_count_at_generation=curated.get("outcome_count_at_generation", 0),
+        patterns_hash=curated.get("patterns_hash", ""),
+        generation_cost_usd=curated.get("generation_cost_usd", 0.0),
+        generated_at=curated.get("generated_at"),
+    )
+
+
+@router.post("/insights/refresh", response_model=RefreshInsightsResponse)
+def refresh_insights(request: Request):
+    """Force-regenerate curated insights (bypasses threshold checks).
+
+    Returns 'skipped' if no Layer 2 profile exists (need outcomes first).
+    """
+    from agent.memory import generate_curated_insights
+
+    db = _db(request)
+
+    # Need at least a preference profile
+    profile = db.get_preference_profile()
+    if not profile:
+        return RefreshInsightsResponse(status="skipped")
+
+    cost_tracker = CostTracker(budget=SESSION_BUDGET_USD)
+    insights = generate_curated_insights(db, cost_tracker=cost_tracker)
+
+    if insights is None:
+        return RefreshInsightsResponse(status="failed")
+
+    return RefreshInsightsResponse(
+        status="generated",
+        insight_count=len(insights),
+        cost_usd=round(cost_tracker.total_cost, 6),
     )

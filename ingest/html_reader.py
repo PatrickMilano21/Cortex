@@ -1,6 +1,7 @@
 """Extract URLs from HTML bookmark exports (Chrome, Firefox, etc.)."""
 from pathlib import Path
 from html.parser import HTMLParser
+from ingest.url_utils import clean_url
 
 
 class _BookmarkParser(HTMLParser):
@@ -52,12 +53,13 @@ def read_html_bookmarks(filepath: Path) -> list[dict]:
     seen_urls = set()
 
     for url, link_text in parser.urls:
-        if url not in seen_urls:
+        cleaned = clean_url(url)
+        if cleaned not in seen_urls:
             items.append({
                 "source": str(filepath.name),
                 "raw": link_text or url,
-                "url": url,
+                "url": cleaned,
             })
-            seen_urls.add(url)
+            seen_urls.add(cleaned)
 
     return items

@@ -193,7 +193,7 @@ class VectorStore:
 
     def _init_db(self) -> sqlite3.Connection:
         """Create SQLite database and ensure schema exists."""
-        conn = sqlite3.connect(str(self._db_file))
+        conn = sqlite3.connect(str(self._db_file), check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
         return conn

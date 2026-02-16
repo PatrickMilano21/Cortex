@@ -3,7 +3,8 @@ import json
 import pytest
 from pathlib import Path
 
-from data.database import DigestDatabase, _url_hash
+from data.database import DigestDatabase
+from ingest.url_utils import url_hash as _url_hash
 
 
 @pytest.fixture

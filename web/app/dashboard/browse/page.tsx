@@ -16,7 +16,16 @@ function BrowseContent() {
   const searchParams = useSearchParams();
   const [query, setQuery] = useState(searchParams.get("q") || "");
   const debouncedQuery = useDebounce(query, 300);
-  const [filters, setFilters] = useState<ListFilters>({});
+  const [filters, setFilters] = useState<ListFilters>(() => {
+    const f: ListFilters = {};
+    const domain = searchParams.get("domain");
+    const minScore = searchParams.get("min_score");
+    const priority = searchParams.get("priority");
+    if (domain) f.domain = domain;
+    if (minScore) f.min_score = Number(minScore);
+    if (priority) f.priority = priority;
+    return f;
+  });
   const [selectedId, setSelectedId] = useState<number | null>(() => {
     const s = searchParams.get("selected");
     return s ? Number(s) : null;

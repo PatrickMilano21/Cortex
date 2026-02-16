@@ -1,4 +1,5 @@
 import { NavSidebar } from "@/components/nav-sidebar";
+import { CommandMenu } from "@/components/command-menu";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -9,6 +10,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           {children}
         </div>
       </main>
+      <CommandMenu />
     </div>
   );
 }
